@@ -68,7 +68,10 @@ type pageData struct {
 	Stats store.EntryCounts
 
 	Feeds []store.Feed
-	Items []itemView
+	// Folders 是左栏分组列表（带源数与未读数），顺序由 store 保证。
+	// 它既给侧栏渲染用，也给「按分组过滤」时的页面标题用。
+	Folders []store.Folder
+	Items   []itemView
 
 	// SettingsFeeds 只给设置页用：Feeds 原样带着 ETag 等内部字段，
 	// 表格改走这份裁剪过的视图。
@@ -92,6 +95,12 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 	if err != nil {
 		return pageData{}, err
 	}
+	// 分组与订阅源一起在这里加载：侧栏要同时渲染两者，分成两次超时
+	// 会让「源列表读到了、分组列表没读到」变成一种可能的半成品页面。
+	folders, err := s.store.ListFolders(ctx)
+	if err != nil {
+		return pageData{}, err
+	}
 	// 三个入口的计数单独查一次：它要求「每次实时」，不能复用可能被缓存的值。
 	stats, err := s.store.EntryCounts(ctx)
 	if err != nil {
@@ -106,6 +115,7 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 		DBPath:     s.cfg.DBPath(),
 		Version:    s.version,
 		Feeds:      feeds,
+		Folders:    folders,
 		EmptyTitle: "还没有订阅源",
 		EmptyText:  "粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。",
 		Filter:     filter,
@@ -200,6 +210,18 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.EmptyText = "点「刷新全部」或等下一次抓取。"
 	}
 
+	// 左栏点分组时按 folderId 过滤，标题换成组名。
+	//
+	// 让 feedId 优先：一篇文章只属于一个源，源比组更精确；两者同时出现
+	// （比如在某个源里点「标为已读」后侧栏仍带着组 id）时按源渲染才不会
+	// 让列表和标题各说各话。
+	if filter.FolderID > 0 && filter.FeedID == 0 {
+		data.View = "folder"
+		data.Title = folderTitle(data.Folders, filter.FolderID)
+		data.EmptyTitle = "这个分组还没有文章"
+		data.EmptyText = "把订阅源放进分组，或者等下一次抓取。"
+	}
+
 	data, err = s.loadStream(r.Context(), data, filter.toStoreFilter(""))
 	if err != nil {
 		s.log.Error("读取文章列表失败", "err", err, "path", r.URL.Path)
@@ -207,6 +229,20 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "index", "layout", data)
+}
+
+// folderTitle 取分组名当页面标题。
+//
+// URL 里带着一个已经被删掉的组 id 是很常见的过期链接（删组之后浏览器
+// 还停在 /?folderId=7，或者从历史记录点进来），这种情况不能报错 ——
+// 列表本来就是空的，标题退化成通用文案「分组」即可。
+func folderTitle(folders []store.Folder, id int64) string {
+	for _, f := range folders {
+		if f.ID == id {
+			return f.Name
+		}
+	}
+	return "分组"
 }
 
 func (s *Server) handleStarred(w http.ResponseWriter, r *http.Request) {

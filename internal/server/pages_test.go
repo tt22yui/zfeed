@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -70,5 +71,68 @@ func TestUnreadViewFilter(t *testing.T) {
 				t.Fatalf("%s 的标题应为「%s」，实际 HTML：%s", tc.path, tc.wantTitle, html)
 			}
 		})
+	}
+}
+
+// TestFolderViewFiltersEntries 盯住「按分组过滤」这条路（PLAN 侧栏分组入口）：
+// /?folderId=N 只渲染该组下的文章，标题换成组名，data-folder-id 要带上，
+// 因为前端「加载更多」靠它拼同样的查询串。
+func TestFolderViewFiltersEntries(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	ctx := context.Background()
+
+	tech, err := st.CreateFolder(ctx, "技术")
+	if err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+	life, err := st.CreateFolder(ctx, "生活")
+	if err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+
+	techFeed, _ := mustFeedWithEntries(t, st, "https://tech.example.com/feed", "技术源", []store.Entry{
+		mkEntry(0, "t0", "https://tech.example.com/0"),
+		mkEntry(1, "t1", "https://tech.example.com/1"),
+	})
+	mustAttachFeedToFolder(t, st, techFeed.ID, tech.ID)
+
+	lifeFeed, _ := mustFeedWithEntries(t, st, "https://life.example.com/feed", "生活源", []store.Entry{
+		mkEntry(0, "l0", "https://life.example.com/0"),
+	})
+	mustAttachFeedToFolder(t, st, lifeFeed.ID, life.ID)
+
+	rec := httptestGet(t, srv, "/?folderId="+itoa(tech.ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/?folderId=%d 应 200，实际 %d：%s", tech.ID, rec.Code, rec.Body.String())
+	}
+	html := rec.Body.String()
+
+	if !strings.Contains(html, `data-folder-id="`+itoa(tech.ID)+`"`) {
+		t.Fatalf("列表应带 data-folder-id=\"%d\"，实际 HTML：%s", tech.ID, html)
+	}
+	if !strings.Contains(html, `<h1 class="stream-title">技术</h1>`) {
+		t.Fatalf("标题应是组名「技术」，实际 HTML：%s", html)
+	}
+	// 只渲染本组两篇：别的组的文章既不能进列表，也不能出现在别处。
+	if got := strings.Count(html, `<li class="item`); got != 2 {
+		t.Fatalf("技术组应有 2 篇，实际 %d 篇", got)
+	}
+	for _, want := range []string{"文章 t0", "文章 t1"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("列表里应出现 %q，实际 HTML：%s", want, html)
+		}
+	}
+	if strings.Contains(html, "文章 l0") {
+		t.Fatalf("不该出现别的分组的文章，实际 HTML：%s", html)
+	}
+
+	// 过期链接：URL 里带着一个已被删掉的组 id，不能 500。
+	// 侧栏把组删掉后浏览器还停在旧地址，这是最常见的场景。
+	deleted := httptestGet(t, srv, "/?folderId=424242")
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("不存在的组 id 应仍然 200，实际 %d：%s", deleted.Code, deleted.Body.String())
+	}
+	if !strings.Contains(deleted.Body.String(), `<h1 class="stream-title">分组</h1>`) {
+		t.Fatalf("找不到组时应退化成「分组」标题，实际 HTML：%s", deleted.Body.String())
 	}
 }

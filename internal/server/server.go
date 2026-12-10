@@ -137,6 +137,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/feeds/{id}", s.handleDeleteFeed)
 	mux.HandleFunc("POST /api/refresh", s.handleRefreshAll)
 
+	// 分组接口（JSON）。GET 是读，其余是写，但五条都只碰 folders 一张表，
+	// 放一组便于对照「增删改查 + 排序」这个完整闭环。
+	mux.HandleFunc("GET /api/folders", s.handleListFolders)
+	mux.HandleFunc("POST /api/folders", s.handleCreateFolder)
+	mux.HandleFunc("PATCH /api/folders/{id}", s.handlePatchFolder)
+	mux.HandleFunc("DELETE /api/folders/{id}", s.handleDeleteFolder)
+	mux.HandleFunc("POST /api/folders/{id}/move", s.handleMoveFolder)
+
 	// 文章写接口（JSON）。mark-read 是字面量路径，Go 1.22 的路由里字面量
 	// 优先于 {id} 通配，两者不会互相吃掉。
 	mux.HandleFunc("PATCH /api/entries/{id}", s.handlePatchEntry)
