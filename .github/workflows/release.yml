@@ -1,0 +1,293 @@
+# 发版流水线：打 v*.*.* tag → 构建 linux/amd64 + linux/arm64 镜像 → 推 GHCR
+# → 按架构各导一份 `docker load` 可用的 tar.gz → 在 runner 上真起容器验 /healthz
+# → 建 Release 并把两个 tar.gz 挂上去。
+#
+# 为什么 tar 要「按架构各构建一次」：
+#   docker buildx 多平台构建出来的产物是 manifest list，`--output type=docker`
+#   （docker exporter）导不了 manifest list，会直接报错。所以推镜像走一次多平台
+#   构建，出包时再用单平台各跑一次同样的构建 —— 层缓存在 gha 里，第二次基本是
+#   秒级命中，不会真的重编两遍。
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  # 手动补发：tag 已经打好了，但 Release / 镜像上一次没发成功时用。
+  # 它不改代码、不重新打 tag，只是拿已有 tag 重跑整条流水线（附件 --clobber 覆盖）。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 tag（形如 v1.2.3）'
+        required: true
+        type: string
+
+permissions:
+  contents: write   # 建 Release、传附件
+  packages: write   # 推 GHCR
+
+# 发版绝对不能并发：两个 run 同时 `gh release upload --clobber` 会互相盖掉对方的附件。
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  # GHCR 的仓库名必须全小写，所以镜像地址在第一段脚本里统一转小写后再输出，
+  # 不直接用 github.repository（fork 出来的仓库 owner 可能带大写）。
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  release:
+    name: 构建 / 推送 / 出包 / 闸门 / 发布
+    runs-on: ubuntu-latest
+    steps:
+      # 先把 tag 规范化成三个值，后面所有步骤都只引用 steps.vars.outputs.*，
+      # 免得 tag 里的字符在别处拼出奇怪的东西。
+      - name: 解析 tag 与版本号
+        id: vars
+        env:
+          # tag push 走 ref_name（v1.2.3）；手动补发走输入的 tag
+          RAW_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="$RAW_TAG"
+          # 严格三段式：metadata-action 的 type=semver 和 docker tag 都依赖这个格式
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag 必须形如 vMAJOR.MINOR.PATCH，收到 [$tag]"
+            exit 1
+          fi
+          version="${tag#v}"                                  # 1.2.3（去掉前导 v）
+          major_minor="$(printf '%s' "$version" | cut -d. -f1,2)"  # 1.2
+          # GHCR 只接受全小写仓库名，owner 里的大写会让 push 直接 403。
+          # ${VAR,,} 是 bash 4 的小写展开，runner 上是 bash 5，够用。
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "major_minor=$major_minor"
+            echo "image=$image"
+          } >> "$GITHUB_OUTPUT"
+          echo "tag=$tag version=$version major_minor=$major_minor image=$image"
+
+      # fetch-depth: 0 —— Release notes 由 gh 自动生成，需要完整历史与 tag 列表。
+      # ref：手动补发时工作区默认停在 main，必须切到目标 tag，否则打出来的镜像不是那个版本。
+      - name: 取代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      # Dockerfile 用的是 `FROM --platform=$BUILDPLATFORM` + Go 交叉编译，
+      # 严格说不装 QEMU 也能出 arm64 产物；这里装上是给未来可能引入的
+      # RUN 阶段（比如在镜像里跑 apt）留余地。
+      - name: 装 QEMU（binfmt，支持跨架构）
+        uses: docker/setup-qemu-action@v3
+
+      - name: 装 buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          # 前两条：tag push 时从 git ref 解析 semver。
+          # 手动补发时 ref 不是 tag，semver 解析不出东西，所以用后两条 raw 兜底
+          # （enable 只在 workflow_dispatch 下为 true，tag push 时不会重复打标签）。
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.vars.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=${{ steps.vars.outputs.major_minor }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=zfeed
+            org.opencontainers.image.description=竹简 · 极简、单容器、自托管 RSS 阅读器
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+
+      # 一份源码编两个架构，产物是 manifest list，直接进 registry。
+      - name: 构建并推送多平台镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.vars.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 分架构导 tar.gz。单平台 + type=docker 才能导出镜像包；
+      # --provenance=false 是必须的：开着 provenance 时产物带 attestation，
+      # 又变成 manifest list，docker exporter 立刻报
+      # "docker exporter does not currently support exporting manifest lists"。
+      - name: 按架构导出 docker load 用的 tar.gz
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            echo "::group::linux/$arch"
+            docker buildx build \
+              --platform "linux/$arch" \
+              --build-arg "VERSION=$VERSION" \
+              --tag "$IMAGE:$TAG" \
+              --output "type=docker,dest=/tmp/zfeed-$TAG-linux-$arch.tar" \
+              --provenance=false \
+              --cache-from type=gha \
+              .
+            gzip -9 "/tmp/zfeed-$TAG-linux-$arch.tar"
+            echo "::endgroup::"
+          done
+          ls -lh /tmp/zfeed-"$TAG"-linux-*.tar.gz
+
+      # 闸门：不只是「构建成功」，而是「这个包在真机上真的能起来、版本号也对」。
+      # 这是唯一能挡住「编译过了但跑不起来」的地方（distroless 里没 shell，
+      # 出问题时只能靠下面的 docker logs 把启动日志倒出来）。
+      - name: 闸门：docker load 后真起容器验 /healthz 与版本号
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          echo "::group::docker load"
+          gunzip -c "/tmp/zfeed-$TAG-linux-amd64.tar.gz" | docker load
+          docker image inspect "$IMAGE:$TAG" --format '{{.Id}}'
+          echo "::endgroup::"
+
+          docker rm -f zfeed-gate >/dev/null 2>&1 || true
+          docker run -d --name zfeed-gate -p 9080:9080 "$IMAGE:$TAG" >/dev/null
+
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:9080/healthz >/dev/null 2>&1; then
+              echo "第 ${i} 秒 /healthz 返回 200"
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::30 秒内 /healthz 没起来，倒启动日志："
+            docker logs zfeed-gate || true
+            docker rm -f zfeed-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          # /healthz 只证明进程活着，再确认编进二进制的版本号 == tag，
+          # 免得「tag 打错了但流水线全绿」。
+          got="$(docker run --rm "$IMAGE:$TAG" -version | tr -d '\r\n')"
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::-version 输出 [$got]，期望 [$VERSION]"
+            docker rm -f zfeed-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+          echo "版本号注入正确：$got"
+
+          docker rm -f zfeed-gate >/dev/null 2>&1 || true
+
+          # PLAN §8 第 6 步的目标是 < 40MB。这里只告警不 fail ——
+          # 体积受依赖变化影响，不该挡住功能修复的发版。
+          size="$(docker image inspect "$IMAGE:$TAG" --format '{{.Size}}')"
+          mb="$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }')"
+          echo "镜像大小：${mb}MB（目标 < 40MB）"
+          if awk -v s="$size" 'BEGIN { exit !(s > 40 * 1048576) }'; then
+            echo "::warning::镜像 ${mb}MB 超过 40MB 目标（不阻塞发布，但值得看一眼）"
+          fi
+
+          # arm64 在 amd64 runner 上跑不起来，但可以 load 进来验「它真的是 arm64」——
+          # --platform 写错时两个包会是同一架构，那种错误靠 build 成功发现不了。
+          echo "::group::校验 arm64 包内容"
+          gunzip -c "/tmp/zfeed-$TAG-linux-arm64.tar.gz" | docker load
+          arch="$(docker image inspect "$IMAGE:$TAG" --format '{{.Architecture}}')"
+          if [ "$arch" != "arm64" ]; then
+            echo "::error::arm64 包里装的镜像架构是 [$arch]，不是 arm64"
+            exit 1
+          fi
+          echo "arm64 包架构字段正确：$arch"
+          echo "::endgroup::"
+
+      # Release 正文 = 固定说明 + gh 自动生成的 changelog。
+      # 固定说明放在最前面，是因为「附件是镜像包不是 rootfs」这件事
+      # 只有写在第一屏才会有人看。
+      - name: 建 Release（或补发）并挂上两个 tar.gz
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          notes=/tmp/release-notes.md
+          cat > "$notes" <<'EOF'
+          ## 附件是镜像包，给 `docker load` 用
+
+          下面两个 `.tar.gz` 里装的是**完整镜像**（含 ENTRYPOINT、HEALTHCHECK、`nonroot` 用户）。
+          `docker load` 进来就能直接跑：
+
+          ```bash
+          docker load -i zfeed-vX.Y.Z-linux-amd64.tar.gz
+          docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data zfeed:vX.Y.Z
+          ```
+
+          它们**不是** `docker import` 用的 rootfs 压缩包。`docker import` 出来是一层空白
+          文件系统，没有入口、没有健康检查、没有用户，跑不起来 —— 需要 rootfs 请直接用
+          GHCR 上同 tag 的镜像，别拿这两个包去 import。
+
+          | 文件 | 架构 | 用途 |
+          | --- | --- | --- |
+          | `zfeed-vX.Y.Z-linux-amd64.tar.gz` | x86_64 | 群晖 / 威联通 / 普通 PC / 云主机 |
+          | `zfeed-vX.Y.Z-linux-arm64.tar.gz` | aarch64 | 树莓派 4/5、Apple Silicon、ARM 小主机 |
+
+          不想手动传包的话，直接拉镜像更省事：
+          `docker pull ghcr.io/OWNER/REPO:vX.Y.Z`
+          EOF
+
+          # 正文里的 vX.Y.Z / OWNER/REPO 是占位符（heredoc 用了引号，不展开变量），
+          # 这里换成这次的真实值，让命令能被直接复制粘贴。
+          # 用 | 当分隔符，因为值里带 / 和 . 但不会带 |。
+          sed -i "s|vX\.Y\.Z|$TAG|g; s|ghcr\.io/OWNER/REPO|$IMAGE|g" "$notes"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，只补传附件"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" --jq .body > /tmp/auto-notes.md
+            printf '\n---\n\n' >> "$notes"
+            cat /tmp/auto-notes.md >> "$notes"
+            gh release create "$TAG" --title "$TAG" --notes-file "$notes"
+          fi
+
+          # GitHub 的 Release 只吃文件，不能传目录 —— 所以只有这两个 tar.gz。
+          gh release upload "$TAG" \
+            "/tmp/zfeed-$TAG-linux-amd64.tar.gz" \
+            "/tmp/zfeed-$TAG-linux-arm64.tar.gz" \
+            --clobber
+
+      - name: 写任务摘要
+        if: always()
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### zfeed $TAG"
+            echo
+            echo "推送的镜像标签："
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

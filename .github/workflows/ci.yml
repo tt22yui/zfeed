@@ -1,0 +1,56 @@
+# 日常 CI：格式化 / 静态检查 / 单测。
+#
+# 只做只读操作 —— 不构建镜像、不发版。构建与发布在 release.yml 里，
+# 两者分开的理由：改一行代码不该触发镜像流水线，打 tag 也不该重跑单测。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 不写这一段的话 GITHUB_TOKEN 会带上仓库默认权限（可能是读写）。
+# CI 只需要读代码。
+permissions:
+  contents: read
+
+# 同一个 ref 连续推几次时，前面那几次的结论已经没有意义，取消掉省 runner 时间。
+# 注意 release.yml 里是反过来的（cancel-in-progress: false）—— 发版不能中途掐。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: gofmt / vet / test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Go（版本以 go.mod 的 go 指令为准）
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # 缓存 GOMODCACHE + GOCACHE，键由 go.sum 决定
+          cache: true
+
+      # gofmt 用「有输出就 fail」而不是 gofmt -d 打 diff：
+      # 失败信息里直接给出文件名，本地执行 gofmt -w <file> 即可修复。
+      - name: gofmt 必须干净
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件没经过 gofmt，本地跑 gofmt -w 修一下再推："
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: 干净"
+
+      - name: go vet
+        run: go vet ./...
+
+      # -count=1 关掉测试结果缓存：CI 要的是「这次代码真的跑过了」，
+      # 不是「上次同样的包过了」。
+      - name: go test
+        run: go test ./... -count=1
