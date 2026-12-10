@@ -1,0 +1,49 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{.Title}} · 竹简</title>
+{{/* content 里是「没有 JS 时」的兜底色，theme.js 会把 content 改成当前主题的底色
+     （两条 media="(prefers-color-scheme: ...)" 的 meta 在手动选深色时会和系统打架，
+     所以选 JS 更新这一条路）。 */}}
+<meta name="theme-color" content="#faf9f6">
+<meta name="description" content="竹简 · 一个极简的自托管 RSS 阅读器">
+{{/* 主题必须在样式表之前落定：同步脚本会阻塞到这里执行完，首帧就是最终底色，
+     不会先白后黑。不能写成内联 <script>——CSP 是 script-src 'self'，内联会被拒，
+     详见 static/theme.js 顶部注释。 */}}
+<script src="/static/theme.js"></script>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<button class="scrim" type="button" data-action="close-sidebar" aria-label="关闭导航" tabindex="-1"></button>
+
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    {{template "sidebar" .}}
+  </aside>
+
+  <main class="stream">
+    <header class="stream-head">
+      <button class="icon-btn only-narrow" type="button" data-action="toggle-sidebar" aria-label="打开导航">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h10"/>
+        </svg>
+      </button>
+      <h1 class="stream-title">{{.Title}}</h1>
+      {{if ne .View "feed"}}<span class="stream-meta">{{.Counts.Total}} 篇</span>{{end}}
+    </header>
+    {{template "content" .}}
+  </main>
+
+  <section class="reader" id="reader">
+    {{template "reader" .}}
+  </section>
+</div>
+
+{{template "add-feed-dialog" .}}
+<script src="/static/app.js" defer></script>
+</body>
+</html>{{end}}

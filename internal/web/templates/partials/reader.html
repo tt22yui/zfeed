@@ -1,0 +1,85 @@
+{{define "reader"}}
+<div class="reader-empty">
+  <p>选择一篇文章开始阅读</p>
+</div>
+{{end}}
+
+{{define "reader-article"}}
+{{/* 状态一律用 class 表达（.article.is-read / .is-starred、按钮的 .is-on），
+     不用 inline style、不用 inline onclick：CSP 是 style-src 'self' / script-src 'self'，
+     内联样式与内联处理器都会被浏览器直接拦掉。
+     按钮文案在服务端就渲染成正确的初始态，JS 没加载时也能看出当前状态。 */}}
+<article class="article{{if .Entry.IsRead}} is-read{{end}}{{if .Entry.IsStarred}} is-starred{{end}}"
+         data-entry-id="{{.Entry.ID}}" data-feed-id="{{.Entry.FeedID}}">
+  <button class="article-back only-narrow" type="button" data-action="close-reader">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M15 5l-7 7 7 7"/>
+    </svg>
+    <span>列表</span>
+  </button>
+
+  <header class="article-head">
+    <h2 class="article-title">{{if .Entry.Title}}{{.Entry.Title}}{{else}}（无标题）{{end}}</h2>
+    <p class="article-meta">
+      <span class="article-source">{{.Entry.FeedTitle}}</span>
+      <span class="article-sep" aria-hidden="true">·</span>
+      <time datetime="{{.Entry.PublishedAt}}">{{relTime .Entry.PublishedAt}}</time>
+      {{if .Entry.Author}}<span class="article-sep" aria-hidden="true">·</span><span>{{.Entry.Author}}</span>{{end}}
+    </p>
+  </header>
+
+  {{/* 工具条：已读 / 星标 / 全文抓取 / 原文。
+       全文抓取按钮的初始禁用态直接读 .Entry.Content —— 服务端已经有缓存正文，
+       再点一次只会白跑一趟（后端也短路返回 cached:true，但按钮就不该是可点的）。 */}}
+  <div class="article-tools" role="toolbar" aria-label="文章操作">
+    <button class="tool-btn{{if .Entry.IsRead}} is-on{{end}}" type="button"
+            data-action="toggle-read"
+            aria-pressed="{{if .Entry.IsRead}}true{{else}}false{{end}}"
+            title="{{if .Entry.IsRead}}标为未读{{else}}标为已读{{end}}">
+      <svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 12.5l5 5L20 6.5"/>
+      </svg>
+      <span class="tool-label">{{if .Entry.IsRead}}已读{{else}}未读{{end}}</span>
+    </button>
+
+    <button class="tool-btn{{if .Entry.IsStarred}} is-on{{end}}" type="button"
+            data-action="toggle-star"
+            aria-pressed="{{if .Entry.IsStarred}}true{{else}}false{{end}}"
+            title="{{if .Entry.IsStarred}}取消星标{{else}}加星标{{end}}">
+      <svg class="tool-icon tool-star" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 4.4l2.35 4.9 5.25.72-3.85 3.7.95 5.28L12 16.5l-4.7 2.5.95-5.28L4.4 10.02l5.25-.72z"/>
+      </svg>
+      <span class="tool-label">星标</span>
+    </button>
+
+    <button class="tool-btn{{if .Entry.Content}} is-on{{end}}" type="button"
+            data-action="fetch-content"
+            {{if .Entry.Content}}disabled aria-disabled="true" title="已抓取全文"{{else}}title="抓取全文：本地解析原文页面，不调用任何 AI"{{end}}>
+      <svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 4h9l5 5v11H5z"/>
+        <path d="M14 4v5h5"/>
+        <path d="M8.5 13h7M8.5 16.5h4.5"/>
+      </svg>
+      <span class="tool-label">{{if .Entry.Content}}已抓取全文{{else}}抓取全文{{end}}</span>
+    </button>
+
+    {{if .Entry.URL}}
+    <a class="tool-btn tool-link" href="{{.Entry.URL}}" target="_blank" rel="noopener noreferrer"
+       title="在新标签页打开原文">
+      <svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 5h6v6"/>
+        <path d="M19 5l-7 7"/>
+        <path d="M18 14.5V18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h3.5"/>
+      </svg>
+      <span class="tool-label">原文</span>
+    </a>
+    {{end}}
+  </div>
+
+  <div class="article-body">
+    {{if .HasBody}}{{.Body}}{{else}}
+    <p class="article-nobody">这个源只给了标题，没有正文。点上面的「原文」到原站阅读。</p>
+    {{end}}
+  </div>
+</article>
+{{end}}

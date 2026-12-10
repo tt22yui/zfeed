@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.gitattributes
+.workbuddy
+data
+*.db
+*.db-wal
+*.db-shm
+*.md
+!PLAN.md
+Dockerfile
+.dockerignore
+*.log

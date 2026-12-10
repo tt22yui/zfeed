@@ -1,0 +1,1467 @@
+/* 竹简 zfeed
+ *
+ * 视觉约定（见 PLAN §3）：
+ * 1. 左栏不画垂直分隔线，靠留白分栏
+ * 2. 层级只靠一档灰阶，不堆边框与阴影
+ * 3. 文章列表没有整行 hover 底色，只有左侧 2px 强调色条
+ * 4. 标题与正文用衬线，界面文字用无衬线
+ * 5. 图标统一 1.5px 线性
+ *
+ * 主题：页面里不写裸色值，一律取变量。浅色是基准（:root），
+ * 深色只覆盖同名变量（html[data-theme="dark"]），所以新增样式只要用变量，
+ * 深色下就不会漏白。当前主题由 /static/theme.js 落在 <html data-theme> 上。
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root {
+  /* 让滚动条、原生控件、输入光标默认走浅色 */
+  color-scheme: light;
+
+  --bg: #faf9f6;
+  --bg-raised: #fff;   /* 弹层这类"浮起来"的面 */
+  --bg-field: #fff;    /* 输入框 */
+  --bg-code: #f2f1ec;  /* 代码块 */
+  --ink: #1b1b19;
+  --ink-2: #55554e;
+  --ink-3: #8b8b83;
+  --rule: #e6e4dc;
+  --accent: #4d6146;
+  --accent-soft: #eceee8;
+  --on-accent: #fdfcfa; /* 压在强调色底上的字 */
+
+  /* 反色条（toast）：浅色下墨底纸字，深色下自动翻过来 */
+  --inv-bg: #1b1b19;
+  --inv-ink: #f7f6f2;
+
+  --danger: #6d4a44; /* 删除这类不可撤销操作唯一的提示色 */
+  --accent-bar: rgba(77, 97, 70, 0.42);
+  --accent-line: rgba(77, 97, 70, 0.28);
+  --ring: rgba(77, 97, 70, 0.12);
+  --backdrop: rgba(20, 20, 18, 0.26);
+  --scrim: rgba(20, 20, 18, 0.18);
+  --shadow-sheet: 0 24px 64px -24px rgba(20, 20, 18, 0.32);
+
+  /* favicon 占位色块五档（按标题哈希固定），深色另配一组同色相 */
+  --tone-0-bg: #e6ece2;
+  --tone-0-ink: #46583f;
+  --tone-1-bg: #eae7de;
+  --tone-1-ink: #6b5a3a;
+  --tone-2-bg: #e3e9ec;
+  --tone-2-ink: #3f5560;
+  --tone-3-bg: #ece4e2;
+  --tone-3-ink: #6d4a44;
+  --tone-4-bg: #e8e6ee;
+  --tone-4-ink: #4f4864;
+
+  --serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  --sans: "Inter", -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", system-ui, sans-serif;
+
+  --sidebar-w: 240px;
+  --stream-w: 380px;
+}
+
+/* ---------- 深色 ---------- */
+
+/* 底色不用纯黑：纸面阅读场景里纯黑配白字太刺眼，也压不住 #fff 的图片。
+   取 #141413 这一档近黑，浮层只往上抬一级（#1e1e1b），仍然守住"一档灰"。
+   对比度（对 --bg #141413）：--ink 14.8:1、--ink-2 8.4:1、--ink-3 5.2:1，
+   最弱的三级文字也高于 WCAG AA 的 4.5:1。 */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #141413;
+  --bg-raised: #1e1e1b;
+  --bg-field: #232320;
+  --bg-code: #1b1b19;
+  --ink: #e8e6df;
+  --ink-2: #adaba2;
+  --ink-3: #8a887f;
+  --rule: #32322e;
+  /* 浅色的 #4d6146 在近黑上会糊成一团（2.1:1），提亮到 6.5:1；
+     同一支绿，色相不变。 */
+  --accent: #8fac7f;
+  --accent-soft: #22251f;
+  /* 亮绿底上必须压深字：纸白字压在 #8fac7f 上只有 2.2:1，读不出来。 */
+  --on-accent: #12140f;
+
+  --inv-bg: #e8e6df;
+  --inv-ink: #141413;
+
+  --danger: #d99f96;
+  --accent-bar: rgba(143, 172, 127, 0.5);
+  --accent-line: rgba(143, 172, 127, 0.38);
+  --ring: rgba(143, 172, 127, 0.22);
+  --backdrop: rgba(0, 0, 0, 0.62);
+  --scrim: rgba(0, 0, 0, 0.55);
+  /* 深色下阴影本来就看不见，加重到能托住弹层即可，不加边线（视觉约定 2）。 */
+  --shadow-sheet: 0 24px 64px -24px rgba(0, 0, 0, 0.72);
+
+  /* 同色相、压暗背景、提亮前景：浅色那组照搬过来会让首字母变成一团黑块。 */
+  --tone-0-bg: #232a20;
+  --tone-0-ink: #b6c8ab;
+  --tone-1-bg: #2a2620;
+  --tone-1-ink: #cdbb96;
+  --tone-2-bg: #1f272b;
+  --tone-2-ink: #a8c2cd;
+  --tone-3-bg: #2b2220;
+  --tone-3-ink: #d0a9a2;
+  --tone-4-bg: #25232b;
+  --tone-4-ink: #b6b0cc;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- 三栏骨架 ---------- */
+
+.app {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) var(--stream-w) minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 26px 20px 18px 26px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.stream {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px;
+}
+
+.reader {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 28px;
+}
+
+/* ---------- 左栏 ---------- */
+
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand-name {
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--ink-3);
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.icon-btn:hover {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.nav-item:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.nav-item.is-active {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.nav-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-item.is-active .nav-count {
+  color: var(--accent);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  margin-bottom: 4px;
+}
+
+.section-title {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--ink-3);
+}
+
+.section-hint {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.sidebar-foot {
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+/* ---------- 中栏 ---------- */
+
+.stream-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 24px 8px 16px;
+  background: var(--bg);
+}
+
+.stream-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.stream-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 空状态 ---------- */
+
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 40px 24px 80px;
+  text-align: center;
+}
+
+/* 上面这条 display:flex 会盖掉浏览器给 [hidden] 的 display:none，
+   没有这一条「空状态」在有文章时也一直挂在列表下面（实测 3 篇文章下面
+   还顶着「还没有订阅源」）。app.js 的 syncStreamState() 只负责切属性。 */
+.empty[hidden] {
+  display: none;
+}
+
+.empty-icon {
+  color: var(--ink-3);
+  opacity: 0.42;
+  margin-bottom: 14px;
+}
+
+.empty-title {
+  margin: 6px 0 0;
+  font-family: var(--serif);
+  font-size: 15px;
+  color: var(--ink-2);
+}
+
+.empty-text {
+  margin: 0;
+  max-width: 27ch;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink-3);
+}
+
+/* 这里**不能**再写 margin-top：.btn-primary 同时用在两个弹层的 .sheet-actions
+   里（添加订阅 / 删除确认），那一行是 flex 行，多出 18px 上边距会把「添加」
+   顶得比同行「取消」低一截（实测 deltaTop=18px）。空态里需要的留白改由
+   `.empty .btn-primary` 提供，见下面的规则。 */
+.btn-primary {
+  height: 34px;
+  padding: 0 18px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13px;
+  transition: filter 0.12s ease;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.1);
+}
+
+/* 空态（没有订阅源时的那颗「添加订阅」）才需要和上方文案拉开距离。
+   间距与改动前一致：.empty 的 4px gap + 这里的 18px = 22px。 */
+.empty .btn-primary {
+  margin-top: 18px;
+}
+
+.btn-ghost {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.btn-ghost:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+/* ---------- 阅读区 ---------- */
+
+.reader-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+/* ---------- 添加订阅弹层 ---------- */
+
+dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  width: min(430px, calc(100vw - 32px));
+}
+
+dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.sheet {
+  padding: 24px 24px 18px;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-sheet);
+}
+
+.sheet-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.sheet-text {
+  margin: 6px 0 18px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+.field {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--bg-field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.field::placeholder {
+  color: var(--ink-3);
+}
+
+.field:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.sheet-actions {
+  display: flex;
+  /* 两个按钮靠中线对齐，别依赖默认 stretch：行里只要有一个带 margin 的项，
+     stretch 就会让另一个的高度和基线一起跑偏。 */
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+/* ---------- toast ---------- */
+
+.toast-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.toast {
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: var(--inv-bg);
+  color: var(--inv-ink);
+  font-size: 13px;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---------- 设置页 ---------- */
+
+.page-settings {
+  background: var(--bg);
+}
+
+.settings {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 44px 24px 80px;
+}
+
+.settings-head {
+  margin-bottom: 30px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.back-link:hover {
+  color: var(--ink);
+}
+
+.settings-title {
+  margin: 14px 0 0;
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.panel {
+  padding: 20px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.panel-title {
+  margin: 0 0 12px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: var(--ink-3);
+}
+
+.kv {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.kv-row {
+  display: flex;
+  gap: 16px;
+  font-size: 13.5px;
+}
+
+.kv-row dt {
+  flex: 0 0 72px;
+  color: var(--ink-3);
+}
+
+.kv-row dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.todo {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 2;
+}
+
+.settings-foot {
+  margin-top: 28px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* ---------- 设置页：阅读偏好 ---------- */
+
+.pref-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* 原生 checkbox 只染强调色，不另画一套控件（视觉约定 2：一档灰阶）。 */
+.pref-check {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.pref-label {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.pref-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+/* ---------- 设置页：外观 ---------- */
+
+/* 三档分段按钮复用既有语汇（1px --rule 描边 + 8px 圆角 + accent-soft 底），
+   不引新组件、不加阴影（视觉约定 2）。选中态靠强调色描边加文字，不靠色块。 */
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.choice {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.choice:hover {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.choice[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.choice:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- 中栏：文章列表 ---------- */
+
+/* 视觉硬要求（PLAN §3）：整行没有 hover 底色，只有左侧 2px 色条会变色。 */
+
+.items {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 12px;
+}
+
+.item {
+  position: relative;
+}
+
+.item-hit {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 10px 12px 14px;
+  border-radius: 8px;
+}
+
+.item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 13px;
+  bottom: 13px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.14s ease;
+}
+
+.item.is-unread::before {
+  background: var(--accent-bar);
+}
+
+.item:hover::before {
+  background: var(--accent);
+}
+
+.item-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.item-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.item.is-unread .item-title {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.item-source {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.item-sep {
+  opacity: 0.6;
+}
+
+.item-thumb {
+  flex: 0 0 84px;
+  width: 84px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--accent-soft);
+}
+
+.item-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 无限滚动的哨兵：高度 1px，只为被 IntersectionObserver 看到 */
+.load-more {
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ---------- 左栏：订阅源 ---------- */
+
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feed-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink-2);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.feed-link:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.feed-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  /* favicon 绝对定位盖在首字母上，需要定位上下文 + 圆角裁剪。 */
+  position: relative;
+  overflow: hidden;
+}
+
+.feed-initial {
+  display: block;
+  line-height: 1;
+}
+
+/* 图标铺满 18px 头像盒（HTML 属性写 16×16 只是固有尺寸提示）：
+   不透明底色挡住底下的首字母，加载失败时由 app.js 加 .is-broken 藏起来。
+   绝对定位 + 固定盒子，加载过程中不会撑开左栏布局。 */
+.feed-icon {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--bg);
+}
+
+.feed-icon.is-broken {
+  display: none;
+}
+
+.feed-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-count {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-btn-sm {
+  width: 22px;
+  height: 22px;
+}
+
+/* favicon 占位色块：五档色，按标题哈希固定。取值在 :root 与深色块里各配一组。 */
+.tone-0 {
+  background: var(--tone-0-bg);
+  color: var(--tone-0-ink);
+}
+
+.tone-1 {
+  background: var(--tone-1-bg);
+  color: var(--tone-1-ink);
+}
+
+.tone-2 {
+  background: var(--tone-2-bg);
+  color: var(--tone-2-ink);
+}
+
+.tone-3 {
+  background: var(--tone-3-bg);
+  color: var(--tone-3-ink);
+}
+
+.tone-4 {
+  background: var(--tone-4-bg);
+  color: var(--tone-4-ink);
+}
+
+/* ---------- 右栏：阅读区 ---------- */
+
+.article {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 34px 0 96px;
+}
+
+.article-head {
+  margin-bottom: 22px;
+}
+
+.article-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.42;
+  letter-spacing: 0.01em;
+}
+
+.article-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.article-source {
+  color: var(--accent);
+}
+
+/* ---------- 阅读区：工具条 ---------- */
+
+/* 「原文 ↗」已经从 .article-meta 移到工具条里（.tool-link），
+   原来的 .article-origin 两条规则随之删掉，别留死样式。 */
+
+/* 一条 hairline 把工具与正文分开，不额外加边框堆叠（视觉约定 2）。 */
+.article-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 24px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.tool-btn:hover:enabled {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+/* .is-on 只换颜色：已读用强调色，星标另外把描边图标填实。 */
+.tool-btn.is-on {
+  color: var(--accent);
+}
+
+.tool-btn.is-on .tool-star {
+  fill: currentColor;
+}
+
+.tool-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* 键盘可见性：与 dialog 的焦点环同一套。 */
+.tool-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 「原文」推到最右，和原来在 meta 里 margin-left: auto 的位置一致。 */
+.tool-link {
+  margin-left: auto;
+}
+
+.article-body {
+  font-size: 15.5px;
+  line-height: 1.85;
+  overflow-wrap: break-word;
+}
+
+.article-body p {
+  margin: 0 0 1.05em;
+}
+
+.article-body h1,
+.article-body h2,
+.article-body h3,
+.article-body h4,
+.article-body h5,
+.article-body h6 {
+  margin: 1.6em 0 0.6em;
+  font-family: var(--serif);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.article-body h1 {
+  font-size: 1.45em;
+}
+
+.article-body h2 {
+  font-size: 1.3em;
+}
+
+.article-body h3 {
+  font-size: 1.15em;
+}
+
+.article-body a {
+  color: var(--accent);
+  border-bottom: 1px solid var(--accent-line);
+}
+
+.article-body a:hover {
+  border-bottom-color: var(--accent);
+}
+
+.article-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.2em auto;
+  border-radius: 6px;
+}
+
+.article-body figure {
+  margin: 1.4em 0;
+}
+
+.article-body figcaption {
+  margin-top: 0.5em;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.article-body blockquote {
+  margin: 1.3em 0;
+  padding: 2px 0 2px 16px;
+  border-left: 2px solid var(--rule);
+  color: var(--ink-2);
+}
+
+.article-body pre {
+  overflow-x: auto;
+  margin: 1.3em 0;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.article-body code {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.article-body pre code {
+  font-size: inherit;
+}
+
+.article-body table {
+  display: block;
+  overflow-x: auto;
+  width: 100%;
+  margin: 1.3em 0;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.article-body th,
+.article-body td {
+  padding: 7px 10px;
+  border: 1px solid var(--rule);
+  text-align: left;
+}
+
+.article-body hr {
+  margin: 2em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.article-body ul,
+.article-body ol {
+  margin: 0 0 1.05em;
+  padding-left: 1.4em;
+}
+
+.article-nobody {
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+
+.article-back {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 18px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+/* ---------- 窄屏 ---------- */
+
+.scrim,
+.only-narrow {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 282px;
+    background: var(--bg);
+    transform: translateX(-100%);
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+    z-index: 30;
+    padding-top: max(26px, env(safe-area-inset-top));
+  }
+
+  body.sidebar-open .sidebar {
+    transform: none;
+  }
+
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: var(--scrim);
+    z-index: 20;
+  }
+
+  body.sidebar-open .scrim {
+    display: block;
+  }
+
+  .only-narrow {
+    display: grid;
+  }
+
+  /* 触屏可点区域 ≥44px */
+  .item-hit {
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+
+  .feed-link {
+    height: 40px;
+  }
+
+  .article {
+    padding: 8px 0 80px;
+  }
+
+  .article-back {
+    display: inline-flex;
+    min-height: 32px;
+  }
+
+  /* 工具条是触屏主操作区：可点区域一律 ≥44px（PLAN §2 #13）。 */
+  .article-tools {
+    gap: 2px;
+  }
+
+  .tool-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+    justify-content: center;
+  }
+
+  /* 「原文」靠右在半屏宽度里会把前面几个按钮挤散，窄屏改回左对齐换行。 */
+  .tool-link {
+    margin-left: 0;
+  }
+
+  .stream {
+    padding: 0 12px;
+  }
+
+  .stream-head {
+    padding-top: max(16px, env(safe-area-inset-top));
+  }
+
+  /* 窄屏两屏：未选中时只留列表，点开文章后由 body.is-reading 把阅读区
+     整屏盖上来（app.js 的 openEntry 加类、.article-back 的「列表」按钮去类）。 */
+  .reader {
+    display: none;
+  }
+
+  body.is-reading .reader {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: var(--bg);
+    z-index: 25;
+    padding: 0 20px;
+  }
+}
+
+@media (min-width: 900px) {
+  .scrim {
+    display: none !important;
+  }
+}
+
+/* ---------- 设置页：订阅源管理 ---------- */
+
+/* 表格比原来的 kv 面板宽，这里只覆盖设置页的容器宽度，
+   不动 .settings 既有规则（620px 放 8 列会挤成一团）。 */
+.page-settings .settings {
+  max-width: 900px;
+}
+
+.feeds-scroll {
+  overflow-x: auto;
+}
+
+/* 只用 --rule 做每行下划线：没有外框、没有斑马纹、没有阴影（视觉约定 2）。 */
+.feeds-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.feeds-table th {
+  padding: 0 10px 7px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.feeds-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+
+/* 最后一行不留线：紧挨着的下一个 .panel 自己带 border-top。 */
+.feeds-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.feeds-col-title {
+  width: 26%;
+}
+
+.feeds-col-url {
+  width: 24%;
+}
+
+.feeds-col-time {
+  width: 96px;
+}
+
+.feeds-col-actions {
+  width: 96px;
+}
+
+/* 平时无边框，hover/聚焦才显形：保持平面感，又不至于看不出可编辑。 */
+.feeds-input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.feeds-input:hover {
+  border-color: var(--rule);
+}
+
+.feeds-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-field);
+}
+
+.feeds-input:disabled {
+  color: var(--ink-3);
+}
+
+.feeds-input-title {
+  font-weight: 500;
+}
+
+.feeds-num {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.feeds-input-num {
+  width: 62px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.feeds-unit {
+  color: var(--ink-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* 超长地址单行省略，完整地址在 title 里，点击去新标签打开。 */
+.feeds-url {
+  display: block;
+  max-width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.feeds-url:hover {
+  color: var(--accent);
+}
+
+.feeds-unread {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.feeds-unread.is-zero {
+  color: var(--ink-3);
+  opacity: 0.5;
+}
+
+.feeds-cell-time {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.feeds-status {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.feeds-status.is-bad {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.feeds-cell-actions {
+  white-space: nowrap;
+}
+
+.feeds-action {
+  padding: 2px 0;
+  border-bottom: 1px solid transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.feeds-action + .feeds-action {
+  margin-left: 12px;
+}
+
+.feeds-action:hover:enabled {
+  color: var(--ink);
+  border-bottom-color: var(--rule);
+}
+
+/* --danger 是 tone-3 前景色的变量化版本，只给删除按钮一点警示。 */
+.feeds-action-danger:hover:enabled {
+  color: var(--danger);
+  border-bottom-color: currentColor;
+}
+
+.feeds-action:disabled {
+  color: var(--ink-3);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.feeds-empty {
+  margin: 4px 0 2px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.feeds-empty-link {
+  color: var(--accent);
+  border-bottom: 1px solid var(--accent-line);
+}
+
+.feeds-empty-link:hover {
+  border-bottom-color: var(--accent);
+}
+
+/* 服务端与脚本都用 hidden 属性切空状态，这里保证它压得住上面的布局规则。 */
+.feeds-empty[hidden],
+.feeds-scroll[hidden] {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .page-settings .settings {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  /* 触屏上三个分段按钮是主操作区，抬到 40px 好点。 */
+  .choice {
+    min-height: 40px;
+  }
+
+  /* 窄屏不硬挤 8 列：留住横向滚动，表格自己撑开。 */
+  .feeds-table {
+    min-width: 720px;
+  }
+}
+
+/* ---------- 设置页：窄屏横向溢出收口 ---------- */
+
+/* 要求是「只有表格在自己的容器里横滑，页面本身不许出现横向滚动条」。
+   实现上靠三点，别往里加 width:100vw 之类的东西：
+   1. .feeds-scroll 是块级元素，宽度跟着 .settings 的内容盒走（不会被子元素撑宽），
+      overflow-x: auto 让它自己成为滚动容器，760px 的表格只在这里溢出；
+   2. position: relative 是必须的，不是装饰：表格单元格里那些 .visually-hidden
+      标签是 position: absolute 且没有别的定位祖先，包含块会落到初始包含块上，
+      于是逃出滚动容器的裁剪，把文档撑宽约 20px（实测 380 视口下
+      documentElement.scrollWidth = 400）。给容器一个定位，它们就落回容器里、
+      被 overflow 裁掉了；
+   3. overscroll-behavior-x 挡住滚到边界后把滚动链传给 body。
+   min-width: 0 是给将来有人把 .panel 改成 flex/grid 时留的保险——
+   flex item 默认 min-width: auto，会被宽表格顶破。 */
+.feeds-scroll {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+}
+
+/* 小屏再收一点左右内边距，把宽度让给表格。 */
+@media (max-width: 420px) {
+  .page-settings .settings {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+/* 弹层打开时浏览器把焦点交给第一个可聚焦元素（取消），默认焦点环是
+   浏览器自带的黑框，和这套配色不搭；换成强调色细环，保留键盘可见性。 */
+dialog button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+

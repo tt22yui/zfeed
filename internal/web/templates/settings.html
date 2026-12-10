@@ -1,0 +1,178 @@
+{{define "settings"}}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · 竹简</title>
+<meta name="theme-color" content="#faf9f6">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+{{/* 与 layout.html 同一套：主题脚本先跑，样式表后到，避免首帧白闪。
+     不能内联，CSP 是 script-src 'self'。 */}}
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="page-settings">
+<main class="settings">
+
+  <header class="settings-head">
+    <a class="back-link" href="/">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15 18l-6-6 6-6"/>
+      </svg>
+      返回阅读
+    </a>
+    <h1 class="settings-title">设置</h1>
+  </header>
+
+  <section class="panel" id="feeds-panel">
+    <h2 class="panel-title">订阅源</h2>
+
+    {{/* 表格常驻 DOM，没有订阅源时由 hidden 属性藏起来（服务端先判一次，
+         删空后由 settings.js 切换），空表格不该出现在页面上。 */}}
+    <div class="feeds-scroll" id="feeds-table-wrap" {{if not .SettingsFeeds}}hidden{{end}}>
+      <table class="feeds-table" id="feeds-table">
+        <caption class="visually-hidden">订阅源列表，可就地修改标题、抓取间隔与缓存上限</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="feeds-col-title">标题</th>
+            <th scope="col" class="feeds-col-url">地址</th>
+            <th scope="col" class="feeds-col-num">间隔</th>
+            <th scope="col" class="feeds-col-num">上限</th>
+            <th scope="col" class="feeds-col-num">未读</th>
+            <th scope="col" class="feeds-col-time">上次抓取</th>
+            <th scope="col">状态</th>
+            <th scope="col" class="feeds-col-actions">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .SettingsFeeds}}
+          {{/* 删除确认的文案在服务端拼好放进 data-delete-prompt：数量来自库里的聚合，
+               不是前端数列表行数（列表分页，数出来是错的）。文案留在模板里，
+               文案改动只看这一个文件。 */}}
+          <tr class="feeds-row" data-feed-id="{{.ID}}" data-entry-count="{{.EntryCount}}"
+              {{if .EntryCount}}data-delete-prompt="删除「{{.Title}}」及其 {{.EntryCount}} 篇文章？此操作不可撤销。"{{else}}data-delete-prompt="「{{.Title}}」目前没有文章，删除后无法恢复。"{{end}}>
+            <td class="feeds-cell-title">
+              <label class="visually-hidden" for="feed-title-{{.ID}}">标题</label>
+              <input class="feeds-input feeds-input-title" id="feed-title-{{.ID}}" type="text"
+                     value="{{.Title}}" data-field="title" autocomplete="off" spellcheck="false">
+            </td>
+            <td class="feeds-cell-url">
+              <a class="feeds-url" href="{{.URL}}" target="_blank" rel="noopener noreferrer"
+                 title="{{.URL}}">{{.URL}}</a>
+            </td>
+            <td class="feeds-cell-num">
+              <span class="feeds-num">
+                <label class="visually-hidden" for="feed-interval-{{.ID}}">抓取间隔（分钟）</label>
+                <input class="feeds-input feeds-input-num" id="feed-interval-{{.ID}}" type="number"
+                       inputmode="numeric" min="5" max="1440" step="1"
+                       value="{{.IntervalMin}}" data-field="intervalMin">
+                <span class="feeds-unit">分钟</span>
+              </span>
+            </td>
+            <td class="feeds-cell-num">
+              <span class="feeds-num">
+                <label class="visually-hidden" for="feed-max-{{.ID}}">缓存上限（篇）</label>
+                <input class="feeds-input feeds-input-num" id="feed-max-{{.ID}}" type="number"
+                       inputmode="numeric" min="50" max="5000" step="1"
+                       value="{{.MaxEntries}}" data-field="maxEntries">
+                <span class="feeds-unit">篇</span>
+              </span>
+            </td>
+            <td class="feeds-cell-num">
+              <span class="feeds-unread{{if eq .UnreadCount 0}} is-zero{{end}}" data-role="unread">{{.UnreadCount}}</span>
+            </td>
+            <td class="feeds-cell-time">
+              <span data-role="last-fetch" data-last-fetch="{{.LastFetchAt}}"
+                    title="{{if .LastFetchAt}}{{.LastFetchAt}} UTC{{else}}从未抓取{{end}}">{{.LastFetchRel}}</span>
+            </td>
+            <td class="feeds-cell-status">
+              {{if eq .ErrorCount 0}}
+              <span class="feeds-status" data-role="status">正常</span>
+              {{else}}
+              <span class="feeds-status is-bad" data-role="status"{{if .LastError}} title="{{.LastError}}"{{end}}>异常 ×{{.ErrorCount}}</span>
+              {{end}}
+            </td>
+            <td class="feeds-cell-actions">
+              <button type="button" class="feeds-action" data-action="refresh">刷新</button>
+              <button type="button" class="feeds-action feeds-action-danger" data-action="delete">删除</button>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+
+    <p class="feeds-empty" id="feeds-empty" {{if .SettingsFeeds}}hidden{{end}}>
+      还没有订阅源。<a class="feeds-empty-link" href="/">回首页添加第一个</a>
+    </p>
+  </section>
+
+  {{/* 阅读偏好：勾选状态由 settings.js 从 localStorage 读出来回填，
+         服务端不参与——这个开关只影响「这台浏览器要不要多发一个 PATCH」，
+         不落库（理由见 settings.js 顶部注释）。默认勾选，与 JS 缺省一致：
+         JS 未加载时复选框是 checked，跟实际行为（默认开）不会打架。 */}}
+  <section class="panel">
+    <h2 class="panel-title">阅读</h2>
+    <div class="pref-row">
+      <input class="pref-check" id="pref-auto-read" type="checkbox" checked data-pref="autoRead">
+      <div>
+        <label class="pref-label" for="pref-auto-read">正文滚到底自动标已读</label>
+        <p class="pref-hint">正文滚过 70% 并停留 2 秒即标为已读；短到滚不动的文章按打开后停留 2 秒计。开关只存在这台浏览器，不写数据库。</p>
+      </div>
+    </div>
+  </section>
+
+  {{/* 外观：三档按钮。真正的主题落在 <html data-theme> 上（theme.js 负责），
+        settings.js 只做两件事——按 localStorage 回填 aria-pressed、点击时写入并
+        立即应用。模板先给 system=true（默认档），JS 起来后按真实存储纠正；
+         这个面板与「阅读」同属"这台浏览器的偏好"，所以都只进 localStorage。 */}}
+  <section class="panel">
+    <h2 class="panel-title">外观</h2>
+    <div class="choice-row" data-theme-group role="group" aria-label="主题">
+      <button class="choice" type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+      <button class="choice" type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+      <button class="choice" type="button" data-theme-choice="system" aria-pressed="true">跟随系统</button>
+    </div>
+    <p class="pref-hint">选「跟随系统」时，系统切换深浅色会实时跟着变；选浅色或深色则固定不变。选择只存在这台浏览器，不写数据库。</p>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">存储</h2>
+    <dl class="kv">
+      <div class="kv-row"><dt>数据库</dt><dd class="mono">{{.DBPath}}</dd></div>
+      <div class="kv-row"><dt>订阅源</dt><dd><span id="storage-feed-count">{{.Counts.Feeds}}</span> 个</dd></div>
+      <div class="kv-row"><dt>分组</dt><dd>{{.Counts.Folders}} 个</dd></div>
+      <div class="kv-row"><dt>文章</dt><dd>{{.Counts.Total}} 篇</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">待接入</h2>
+    <ul class="todo">
+      <li>OPML 导入 / 导出</li>
+    </ul>
+  </section>
+
+  <footer class="settings-foot">
+    <span>竹简 zfeed · {{.Version}}</span>
+  </footer>
+
+</main>
+
+{{/* 删除确认走原生 dialog，不用 window.confirm：和首页添加订阅的弹层保持同一套观感，
+   也顺手拿到 Esc 关闭与焦点陷阱。文案由 settings.js 按行填充。 */}}
+<dialog id="feed-delete-dialog" aria-labelledby="feed-delete-title">
+  <div class="sheet">
+    <h2 class="sheet-title" id="feed-delete-title">删除订阅源</h2>
+    <p class="sheet-text" id="feed-delete-text">此操作不可撤销。</p>
+    <div class="sheet-actions">
+      <button class="btn-ghost" type="button" data-action="cancel-delete">取消</button>
+      <button class="btn-primary" type="button" data-action="confirm-delete">删除</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast-wrap" id="toast-wrap" role="status" aria-live="polite"></div>
+<script src="/static/settings.js" defer></script>
+</body>
+</html>{{end}}

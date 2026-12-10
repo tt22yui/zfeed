@@ -1,0 +1,21 @@
+{{define "entry-items"}}{{range .Items}}
+<li class="item{{if not .Entry.IsRead}} is-unread{{end}}"{{if .NextCursor}} data-cursor-next="{{.NextCursor}}"{{end}}>
+  <a class="item-hit" href="{{if .Entry.URL}}{{.Entry.URL}}{{else}}#{{end}}" data-entry-id="{{.Entry.ID}}">
+    <span class="item-body">
+      <span class="item-title">{{if .Entry.Title}}{{.Entry.Title}}{{else}}（无标题）{{end}}</span>
+      <span class="item-meta">
+        <span class="item-source">{{.Entry.FeedTitle}}</span>
+        <span class="item-sep" aria-hidden="true">·</span>
+        <time datetime="{{.Entry.PublishedAt}}">{{relTime .Entry.PublishedAt}}</time>
+      </span>
+    </span>
+    {{if .Entry.ThumbURL}}
+    <span class="item-thumb">
+      <img src="{{.Entry.ThumbURL}}" alt="" loading="lazy" decoding="async">
+    </span>
+    {{end}}
+  </a>
+</li>
+{{end}}{{end}}
+
+{{define "entries-fragment"}}{{template "entry-items" .}}{{end}}

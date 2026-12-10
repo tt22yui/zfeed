@@ -1,0 +1,21 @@
+{{define "stream"}}
+<ul class="items" id="entry-list"
+    data-feed-id="{{.Filter.FeedID}}"
+    data-folder-id="{{.Filter.FolderID}}"
+    data-unread="{{if .Filter.Unread}}1{{end}}"
+    data-starred="{{if .Filter.Starred}}1{{end}}"
+    data-limit="{{.Filter.Limit}}">{{template "entry-items" .}}
+  <li class="load-more" id="load-more" aria-hidden="true"></li>
+</ul>
+
+<div class="empty" id="stream-empty"{{if .Items}} hidden{{end}}>
+  <svg class="empty-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>
+  </svg>
+  <p class="empty-title">{{.EmptyTitle}}</p>
+  <p class="empty-text">{{.EmptyText}}</p>
+  {{if and (eq .View "all") (not .Feeds)}}
+  <button class="btn-primary" type="button" data-action="add-feed">添加订阅</button>
+  {{end}}
+</div>
+{{end}}

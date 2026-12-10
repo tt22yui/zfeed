@@ -1,0 +1,80 @@
+{{define "sidebar"}}
+<div class="brand">
+  <a class="brand-name" href="/">竹简</a>
+  <button class="icon-btn" type="button" data-action="add-feed" title="添加订阅" aria-label="添加订阅">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14"/>
+    </svg>
+  </button>
+</div>
+
+<nav class="nav">
+  <a class="nav-item{{if eq .View "all"}} is-active{{end}}" href="/">
+    <span>全部</span>
+    <span class="nav-count" data-role="nav-count-all">{{.Stats.All}}</span>
+  </a>
+  {{/* 未读视图用 ?view=unread（PLAN 与老书签都是这个写法）。
+       服务端 handleIndex 里对 view 做的是显式字符串比较，
+       ?unread=1 这种通用开关同样成立；两种写法都不再退化成全部文章。 */}}
+  <a class="nav-item{{if eq .View "unread"}} is-active{{end}}" href="/?view=unread">
+    <span>未读</span>
+    <span class="nav-count" data-role="nav-count-unread">{{.Stats.Unread}}</span>
+  </a>
+  <a class="nav-item{{if eq .View "starred"}} is-active{{end}}" href="/starred">
+    <span>星标</span>
+    <span class="nav-count" data-role="nav-count-starred">{{.Stats.Starred}}</span>
+  </a>
+</nav>
+
+<div class="section">
+  <div class="section-head">
+    <span class="section-title">分组</span>
+  </div>
+  <p class="section-hint">暂无分组</p>
+</div>
+
+<div class="section">
+  <div class="section-head">
+    <span class="section-title">订阅源</span>
+    {{if .Feeds}}
+    <button class="icon-btn icon-btn-sm" type="button" data-action="refresh-all" title="刷新全部" aria-label="刷新全部">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 11a8 8 0 1 0-2.3 6.3"/>
+        <path d="M20 5v6h-6"/>
+      </svg>
+    </button>
+    {{end}}
+  </div>
+
+  {{if .Feeds}}
+  <ul class="feed-list">
+    {{range .Feeds}}
+    {{/* data-feed-id 给前端用：PATCH /api/entries/{id} 的响应带着该源的最新未读数，
+         前端按这个属性找到 li，就地改角标，不必为一次点击再拉一遍左栏片段。 */}}
+    <li class="feed-item" data-feed-id="{{.ID}}">
+      <a class="feed-link" href="/?feedId={{.ID}}" title="{{.URL}}">
+        {{/* 首字母块始终渲染：它是 favicon 的回落。图标用绝对定位盖在上面，
+             加载失败由 app.js 在 window 的捕获阶段加 .is-broken 把它藏掉，
+             露出底下的首字母（图片的 error 事件不冒泡，只能捕获）。 */}}
+        <span class="feed-avatar {{tone .Title}}"><span class="feed-initial">{{initial .Title}}</span>{{if .IconURL}}<img class="feed-icon" src="{{.IconURL}}" alt="" width="16" height="16" loading="lazy" decoding="async">{{end}}</span>
+        <span class="feed-name">{{.Title}}</span>
+        {{if .UnreadCount}}<span class="feed-count">{{.UnreadCount}}</span>{{end}}
+      </a>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="section-hint">暂无订阅源</p>
+  {{end}}
+</div>
+
+<div class="sidebar-foot">
+  <a class="nav-item{{if eq .View "settings"}} is-active{{end}}" href="/settings">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+    <span>设置</span>
+  </a>
+</div>
+{{end}}

@@ -1,0 +1,30 @@
+# 编译产物
+/zfeed
+/zfeed.exe
+*.exe
+/dist/
+
+# 运行时数据（唯一的持久化目录，绝不入库）
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.lock
+.secret
+
+# 本地环境
+.env
+.env.local
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+.workbuddy/
+.workbuddy-ai/
+
+# 临时文件
+*.log
+*.tmp

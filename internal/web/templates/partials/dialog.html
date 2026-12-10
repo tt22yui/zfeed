@@ -1,0 +1,19 @@
+{{define "add-feed-dialog"}}
+<dialog id="add-feed-dialog" aria-labelledby="add-feed-title">
+  <div class="sheet">
+    <h2 class="sheet-title" id="add-feed-title">添加订阅</h2>
+    <p class="sheet-text">粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。</p>
+    <form id="add-feed-form" autocomplete="off">
+      <label class="visually-hidden" for="feed-url">订阅地址</label>
+      <input class="field" id="feed-url" name="url" type="text" inputmode="url"
+             placeholder="https://example.com" spellcheck="false" required>
+      <div class="sheet-actions">
+        <button class="btn-ghost" type="button" data-action="close-dialog">取消</button>
+        <button class="btn-primary" type="submit">添加</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<div class="toast-wrap" id="toast-wrap" role="status" aria-live="polite"></div>
+{{end}}
