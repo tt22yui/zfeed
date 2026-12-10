@@ -1,0 +1,168 @@
+# 竹简 zfeed
+
+[简体中文](README.md) | **English**
+
+A minimalist, single-container, self-hosted RSS reader. Built for exactly one person.
+
+## What it is / what it is not
+
+One person, on a LAN, no multi-user. The backend is a single Go binary plus SQLite; the
+frontend is server-rendered HTML with a small amount of vanilla JS — no node, no build chain,
+no frontend framework.
+
+No AI summaries, no accounts, no full-text search. They are listed here so you can tell at a
+glance whether this fits.
+
+## Features
+
+**Subscribing and feed management**
+
+- Paste a site's homepage: the feed is discovered from its `<link rel="alternate">` tag.
+  Pasting a feed URL directly works too
+- A feed is fetched once on creation, so articles show up immediately
+- Per feed you can rename it and set its own refresh interval and cache limit, all edited inline
+  in the feed table on the settings page
+- Deleting a feed deletes its articles along with it
+- The source list in the sidebar shows the favicon and the unread count
+- Last fetch time and the most recent error live in the feed table on the settings page
+
+**Scheduled fetching**
+
+- Each feed refreshes on its own interval, 30 minutes by default, 5 minutes minimum
+- Global concurrency is capped so one slow feed cannot stall the others
+- Failures back off 5 minutes → 10 minutes → 30 minutes → 2 hours, never shorter than the
+  feed's own refresh interval, so a broken feed is not hammered
+- Conditional requests: `If-None-Match` / `If-Modified-Since` are sent, and a 304 skips parsing
+  and storing entirely
+
+**Article list and reading**
+
+- Wide screens (≥900px) get three columns — navigation and feeds / article list / article.
+  Narrow screens (<900px) get two panes: list and article
+- Sorted by publish time, newest first, unread in bold
+- The list uses cursor-based "load more", not page numbers
+- Articles that have a thumbnail show a preview on the right of the list row (fixed 84px wide,
+  16:9), also loaded through the built-in proxy
+- Images are loaded through a built-in proxy, which sidesteps hotlink protection
+- Full-text extraction: one button per article pulls the body, sanitizes it, and caches it;
+  on failure the original summary is kept
+
+**Read state**
+
+- Mark a single article read or unread
+- Scroll-to-read: an article is marked read only after scrolling past 70% and dwelling for
+  2 seconds. It can be turned off
+- Unread counts update live
+
+**Stars and retention**
+
+- Star individual articles and browse them in a dedicated view
+- Starred articles are permanently exempt from cache trimming, so a busy feed cannot push them out
+- Per-feed cache limit is 500 articles by default and can be set from 50 to 5000. Trimming runs
+  after each fetch (starred exempt, unread not exempt)
+
+**Appearance and access**
+
+- Light / dark / follow-system themes, follow-system by default
+- A favicon is fetched once when the feed is created and stored locally. Only png / ico / jpeg /
+  webp / gif are accepted; SVG is explicitly rejected
+- An optional access token, enabled only when set
+
+## Quick start
+
+### Option 1: build locally (works today)
+
+```bash
+git clone https://github.com/tt22yui/zfeed.git
+cd zfeed
+docker build --build-arg VERSION="$(cat VERSION)" -t zfeed .
+docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data --restart unless-stopped zfeed
+```
+
+`--build-arg VERSION="$(cat VERSION)"` is not optional. The version baked into the image comes
+from that build argument; omit it and the image is stamped `dev`, which is what the settings
+footer will show. The single source of truth for the version is the `VERSION` file in the repo root.
+
+### Option 2: pull a prebuilt image (available after the first release)
+
+```bash
+docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data --restart unless-stopped ghcr.io/tt22yui/zfeed:latest
+```
+
+The image is built by a pipeline triggered on tag push and published to `ghcr.io/tt22yui/zfeed`,
+so that address only resolves once the first tag has been pushed. Until then use option 1.
+
+Then open <http://localhost:9080>. The first visit is an empty screen — paste a feed URL into it.
+
+## Run from source (no Docker)
+
+```bash
+go build -o zfeed .
+ZFEED_DATA_DIR=./data ./zfeed
+```
+
+**`ZFEED_DATA_DIR` must be set explicitly.** The default is `/data`, which is fine inside a
+container but means writing to the filesystem root when run directly on a host — on Windows
+that is the root of the current drive.
+
+Two helper subcommands:
+
+- `./zfeed -version` prints the version and exits
+- `./zfeed -healthcheck` probes the local `/healthz`, used by the container HEALTHCHECK
+  (the image has no shell and no curl)
+
+## Configuration
+
+Everything is read from environment variables; there is no config file.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ZFEED_PORT` | `9080` | Listening port |
+| `ZFEED_DATA_DIR` | `/data` | The only directory that needs to persist |
+| `ZFEED_ACCESS_TOKEN` | empty (disabled) | When set, a token is required: append `?token=…` to the URL on first visit, then a cookie keeps you signed in. `/healthz` is exempt |
+| `ZFEED_LOG_LEVEL` | `info` | One of `debug` / `warn` / `error` |
+
+## Data and backup
+
+All state lives in a single volume at `/data`: `/data/zfeed.db` (SQLite in WAL mode) and
+`/data/icons/` (stored favicons). Backing up means copying the `zfeed-data` volume; moving to
+another machine means mounting the same volume.
+
+## Security note
+
+There is **no authentication** by default — anyone who can reach the port can read and write
+everything. It belongs on a LAN or an internal network.
+
+To expose it to an untrusted network, put a reverse proxy in front for TLS and access control,
+and set `ZFEED_ACCESS_TOKEN`.
+
+## Tech stack
+
+| Component | Why |
+| --- | --- |
+| Go 1.27 | Single binary, easy cross-compilation, static linking fits into distroless |
+| `net/http` | Standard-library routing only, no framework to carry |
+| `modernc.org/sqlite` | Pure Go, so `CGO_ENABLED=0` still produces a static binary |
+| `gofeed` | One parser for RSS / Atom / JSON Feed |
+| `go-readability` | Extracts the article body during full-text fetch |
+| `bluemonday` | Whitelist sanitizing of article HTML, so feed content is never injected raw |
+| `html/template` + vanilla JS | Server-rendered, no node build chain |
+
+## Status
+
+Early version. The subscribe → fetch → read path works end to end and is enough for daily
+personal use.
+
+Not done yet:
+
+- Groups: creating, renaming and deleting single-level folders, plus filtering by group
+  (the `folders` table exists, but there is no endpoint or UI yet)
+- Bulk read state: "mark all read" per feed or per group (the marking endpoint is in place,
+  the UI has no entry point yet)
+- OPML import / export
+- A prominent indicator for feeds that keep failing (only a status column on the settings page today)
+- A `docker compose` file
+
+## License
+
+[Apache-2.0](LICENSE).
