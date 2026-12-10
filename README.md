@@ -113,6 +113,10 @@ ZFEED_DATA_DIR=./data ./zfeed
 所有状态都在 `/data` 一个卷里：`/data/zfeed.db`（SQLite，WAL 模式）和 `/data/icons/`
 （落盘的 favicon）。备份就是把 `zfeed-data` 这个卷拷走；换机器就是把同一个卷挂上去。
 
+容器起来就退、日志是 `open /data/zfeed.lock: permission denied`，说明用的是旧镜像建的卷
+（旧卷属主 root，新镜像里 `/data` 归 nonroot 65532）：`docker volume rm zfeed-data` 后
+重新 `docker run` 建卷即可 —— 卷里只有数据库和图标，删之前先备份。
+
 ## 安全提醒
 
 默认**没有认证**，任何人都能读写你订阅的一切。它只适合局域网 / 内网。

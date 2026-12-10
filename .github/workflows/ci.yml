@@ -70,3 +70,100 @@ jobs:
       # 不是「上次同样的包过了」。
       - name: go test
         run: go test ./... -count=1
+
+  # 镜像能不能真跑起来，要在 main 上就红 —— 否则要等到打 tag、镜像已经推上 GHCR、
+  # tar 也导完了，才在 release 闸门里发现容器起不来（历史事故：/data 属主是 root，
+  # nonroot 写不了锁文件，容器秒退）。
+  #
+  # 这里只构建单架构 amd64：验的是「二进制 + /data 权限 + 启动流程」，与架构无关；
+  # 多平台产物和导出 tar 由 release.yml 负责。
+  image-smoke:
+    name: image smoke（docker run + /healthz）
+    runs-on: ubuntu-latest
+    # 镜像构建 + 探活正常 2~3 分钟。设上限是为了「docker build 卡死」时
+    # 别占着默认的 6 小时。
+    timeout-minutes: 20
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 构建镜像（单架构，不推送）
+        run: docker build --build-arg VERSION="$(cat VERSION)" -t zfeed:smoke .
+
+      # 故意不挂 -v：用匿名卷，这正是 release 闸门（和用户直接 docker run）的场景。
+      # /data 的属主错了，这一步之后的探活就会挂 —— 那正是我们要抓的。
+      - name: 起容器
+        run: |
+          set -euo pipefail
+          # run 失败时容器不存在，下一步只会看到 "missing"，原因得在这里说清楚。
+          if ! docker run -d --name zfeed-smoke -p 9081:9080 -e ZFEED_DATA_DIR=/data zfeed:smoke; then
+            echo "::error::docker run 失败，容器没建起来（端口被占？镜像入口有问题？）"
+            exit 1
+          fi
+          docker inspect --format '启动后状态 {{.State.Status}}' zfeed-smoke
+
+      # 5 秒快速失败 + 30 秒等 /healthz。诊断走 ::error:: 而不是裸 docker logs：
+      # job 日志可能要更高权限才看得到，annotation 一定读得到。
+      # 这段与 release.yml 闸门里的 gate_diag 是同一套逻辑 —— 两个 workflow 之间
+      # 没有共享代码的办法（除非再抽一个 composite action），故意重复而不是抽。
+      - name: 等 /healthz
+        run: |
+          set -euo pipefail
+
+          esc_ann() {
+            local s="$1"
+            s="${s//'%'/'%25'}"
+            s="${s//$'\r'/}"
+            s="${s//$'\n'/'%0A'}"
+            printf '%s' "$s"
+          }
+
+          smoke_diag() {
+            local state logs msg
+            state="$(docker inspect \
+              --format '{{.State.Status}}/exit={{.State.ExitCode}}/oom={{.State.OOMKilled}}' \
+              zfeed-smoke 2>&1 || echo '容器不存在')"
+            logs="$(docker logs --tail 40 zfeed-smoke 2>&1 || true)"
+            logs="${logs:0:1200}"
+            msg="容器状态 $state | docker logs --tail 40 如下"
+            msg="$msg"$'\n'"$logs"
+            printf '::error::%s\n' "$(esc_ann "$msg")"
+          }
+
+          for i in 1 2 3 4 5; do
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-smoke 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "容器第 ${i} 秒的状态就是 [$status]，不再等 /healthz"
+                smoke_diag
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:9081/healthz >/dev/null 2>&1; then
+              echo "第 ${i} 秒 /healthz 返回 200"
+              exit 0
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-smoke 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "/healthz 未就绪，容器第 ${i} 秒变成 [$status]"
+                smoke_diag
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+
+          echo "30 秒内 /healthz 没起来"
+          smoke_diag
+          exit 1
+
+      - name: 收尾（打印诊断后清理，无论成败）
+        if: always()
+        run: |
+          docker inspect --format '容器状态 {{.State.Status}}/exit={{.State.ExitCode}}' zfeed-smoke 2>/dev/null || true
+          docker rm -f zfeed-smoke >/dev/null 2>&1 || true

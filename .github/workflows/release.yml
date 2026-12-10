@@ -177,7 +177,7 @@ jobs:
 
       # 闸门：不只是「构建成功」，而是「这个包在真机上真的能起来、版本号也对」。
       # 这是唯一能挡住「编译过了但跑不起来」的地方（distroless 里没 shell，
-      # 出问题时只能靠下面的 docker logs 把启动日志倒出来）。
+      # 出问题时只能靠 docker inspect / docker logs 把现场倒出来）。
       - name: 闸门：docker load 后真起容器验 /healthz 与版本号
         env:
           TAG: ${{ steps.vars.outputs.tag }}
@@ -186,13 +186,65 @@ jobs:
         run: |
           set -euo pipefail
 
+          # ---- 失败诊断：原因必须进 annotation ----
+          # job 日志可能需要更高权限才看得到（只读协作者会 403），而 check-run
+          # annotation 一定能通过 API 读到。所以失败时把「容器状态 + 启动日志」
+          # 拼成一条 ::error:: 发出去，而不是只往 stdout 打。
+          #
+          # 换行必须编码成 %0A：workflow command 遇到裸换行就结束，后面的内容会
+          # 退化成普通日志行 —— 那就又读不到了。% 本身也要先转义成 %25，
+          # 否则日志里带 % 的行会被 GitHub 当成转义序列解析错。
+          esc_ann() {
+            local s="$1"
+            s="${s//'%'/'%25'}"
+            s="${s//$'\r'/}"
+            s="${s//$'\n'/'%0A'}"
+            printf '%s' "$s"
+          }
+
+          gate_diag() {
+            local state logs msg
+            state="$(docker inspect \
+              --format '{{.State.Status}}/exit={{.State.ExitCode}}/oom={{.State.OOMKilled}}' \
+              zfeed-gate 2>&1 || echo '容器不存在')"
+            logs="$(docker logs --tail 40 zfeed-gate 2>&1 || true)"
+            # annotation 有长度上限，整段截到 1200 字符，免得被静默丢弃
+            logs="${logs:0:1200}"
+            msg="容器状态 $state | docker logs --tail 40 如下"
+            msg="$msg"$'\n'"$logs"
+            printf '::error::%s\n' "$(esc_ann "$msg")"
+          }
+
           echo "::group::docker load"
           gunzip -c "/tmp/zfeed-$TAG-linux-amd64.tar.gz" | docker load
           docker image inspect "$IMAGE:$TAG" --format '{{.Id}}'
           echo "::endgroup::"
 
           docker rm -f zfeed-gate >/dev/null 2>&1 || true
-          docker run -d --name zfeed-gate -p 9080:9080 "$IMAGE:$TAG" >/dev/null
+          # run 本身就失败（端口被占、镜像入口有问题）时容器根本没建起来，
+          # 后面所有 inspect 都查不到东西 —— 在这里就带诊断退出，别让它变成
+          # 一条只有 "exit code 1" 的 annotation。
+          if ! docker run -d --name zfeed-gate -p 9080:9080 "$IMAGE:$TAG" >/dev/null; then
+            echo "docker run 失败，容器没建起来"
+            gate_diag
+            docker rm -f zfeed-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          # 快速失败：容器秒退是最常见的坏法（/data 不可写、参数不对）。
+          # 这种时候干等 30 秒只是浪费，看 State.Status 就能立刻判定。
+          for i in 1 2 3 4 5; do
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-gate 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "容器第 ${i} 秒的状态就是 [$status]，不再等 /healthz"
+                gate_diag
+                docker rm -f zfeed-gate >/dev/null 2>&1 || true
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
 
           ok=0
           for i in $(seq 1 30); do
@@ -201,12 +253,22 @@ jobs:
               ok=1
               break
             fi
+            # 轮询期间容器挂了也别傻等满 30 秒
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-gate 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "/healthz 未就绪，容器第 ${i} 秒变成 [$status]"
+                gate_diag
+                docker rm -f zfeed-gate >/dev/null 2>&1 || true
+                exit 1
+                ;;
+            esac
             sleep 1
           done
 
           if [ "$ok" -ne 1 ]; then
-            echo "::error::30 秒内 /healthz 没起来，倒启动日志："
-            docker logs zfeed-gate || true
+            echo "30 秒内 /healthz 没起来"
+            gate_diag
             docker rm -f zfeed-gate >/dev/null 2>&1 || true
             exit 1
           fi
