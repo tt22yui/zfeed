@@ -165,8 +165,16 @@ func (s *Store) UpdateFeed(ctx context.Context, id int64, upd FeedUpdate) (Feed,
 		args = append(args, *upd.Title)
 	}
 	if upd.FolderID != nil {
-		sets = append(sets, "folder_id = ?")
-		args = append(args, *upd.FolderID)
+		if *upd.FolderID == 0 {
+			// 0 表示「移出分组」，落库要写 NULL：folder_id 是外键，
+			// 写 0 会被约束打回来（也不存在 id=0 的分组）。
+			// 这一支刻意不占 args —— 占位符按 sets 的顺序排，多塞一个参数
+			// 会让后面的 interval_min / max_entries 整体错位。
+			sets = append(sets, "folder_id = NULL")
+		} else {
+			sets = append(sets, "folder_id = ?")
+			args = append(args, *upd.FolderID)
+		}
 	}
 	if upd.IntervalMin != nil {
 		sets = append(sets, "interval_min = ?")
@@ -185,7 +193,10 @@ func (s *Store) UpdateFeed(ctx context.Context, id int64, upd FeedUpdate) (Feed,
 	// 依赖驱动返回的 FK 错误有两个问题：不同驱动/SQLite 版本给出的错误码
 	// 与文案不统一，而且外键检查能被 PRAGMA foreign_keys 关掉——关掉之后
 	// 这里就会悄悄写进一个悬空的 folder_id。显式查一次最稳。
-	if upd.FolderID != nil {
+	//
+	// 只在 folderID > 0 时校验：0 是「移出分组」的合法指令（见上面写 NULL
+	// 那一支），负数由接口层挡掉（数据库里没有负 id 的分组）。
+	if upd.FolderID != nil && *upd.FolderID > 0 {
 		// 先确认订阅源本身存在，否则「源不存在」会被误报成「分组不存在」。
 		if _, err := s.GetFeed(ctx, id); err != nil {
 			return Feed{}, err

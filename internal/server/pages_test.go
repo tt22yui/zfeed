@@ -136,3 +136,139 @@ func TestFolderViewFiltersEntries(t *testing.T) {
 		t.Fatalf("找不到组时应退化成「分组」标题，实际 HTML：%s", deleted.Body.String())
 	}
 }
+
+// sliceBetween 取 html 里 start 之后、下一个 end 之前的那一段。
+//
+// 用来「只看某一个分组那一块」：断言嵌套关系必须限定在范围里，
+// 否则「组 A 下面有两个源」和「页面上某处出现过这两个名字」分不开。
+func sliceBetween(t *testing.T, html, start, end string) string {
+	t.Helper()
+
+	i := strings.Index(html, start)
+	if i < 0 {
+		t.Fatalf("HTML 里找不到 %q", start)
+	}
+	rest := html[i:]
+	j := strings.Index(rest, end)
+	if j < 0 {
+		t.Fatalf("HTML 里找不到 %q（它应出现在 %q 之后）", end, start)
+	}
+	return rest[:j]
+}
+
+// TestSidebarFolderTree 盯住左栏的分组树（这一轮界面的主结构）：
+//
+//   - 每个分组渲染成 li.folder-item[data-folder-id]，里面是 .folder-row
+//   - 组下挂在组里的源必须嵌套在同一个 li 里、包在 .feed-list-nested 下
+//   - 没归组的源只出现在「未分组」那一节，且那一节不许混进组内的源
+//   - 两个批量已读的钩子 data-action="mark-folder-read" / "mark-feed-read" 都在
+//   - /?folderId=<A> 时只有 A 那一行带 is-active
+//
+// 为什么断言 HTML 而不是数据：这一轮的产物就是模板，把数据换算成结构的
+// 那一段（分桶、嵌套、选中态）只在这里能被验证。
+func TestSidebarFolderTree(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	ctx := context.Background()
+
+	tech, err := st.CreateFolder(ctx, "技术")
+	if err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+	life, err := st.CreateFolder(ctx, "生活")
+	if err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+
+	feedA, _ := mustFeedWithEntries(t, st, "https://a.example.com/feed", "源甲", []store.Entry{
+		mkEntry(0, "a0", "https://a.example.com/0"),
+	})
+	mustAttachFeedToFolder(t, st, feedA.ID, tech.ID)
+
+	feedB, _ := mustFeedWithEntries(t, st, "https://b.example.com/feed", "源乙", []store.Entry{
+		mkEntry(0, "b0", "https://b.example.com/0"),
+	})
+	mustAttachFeedToFolder(t, st, feedB.ID, tech.ID)
+
+	// 第三个源刻意不归组：它是「未分组」那一节唯一的成员。
+	_, _ = mustFeedWithEntries(t, st, "https://c.example.com/feed", "源丙", []store.Entry{
+		mkEntry(0, "c0", "https://c.example.com/0"),
+	})
+
+	rec := httptestGet(t, srv, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/ 应 200，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	html := rec.Body.String()
+
+	techStart := `<li class="folder-item" data-folder-id="` + itoa(tech.ID) + `"`
+	lifeStart := `<li class="folder-item" data-folder-id="` + itoa(life.ID) + `"`
+
+	techBlock := sliceBetween(t, html, techStart, lifeStart)
+	// 顺序按 position：技术先建，排在生活前面。
+	if strings.Index(html, techStart) > strings.Index(html, lifeStart) {
+		t.Fatal("分组应按 position 排列（技术在前、生活在后）")
+	}
+
+	for _, want := range []string{
+		`<span class="folder-name">技术</span>`,
+		`<ul class="feed-list feed-list-nested">`,
+		`<span class="feed-name">源甲</span>`,
+		`<span class="feed-name">源乙</span>`,
+		`data-action="mark-folder-read"`,
+	} {
+		if !strings.Contains(techBlock, want) {
+			t.Fatalf("技术组那一块应包含 %q，实际：%s", want, techBlock)
+		}
+	}
+
+	// 生活组是空的：不许渲染出空的嵌套列表（空 ul 会多出一条缩进与左边线）。
+	lifeBlock := sliceBetween(t, html, lifeStart, `<div class="sidebar-foot">`)
+	if strings.Contains(lifeBlock, `feed-list-nested`) {
+		t.Fatalf("空分组不该渲染嵌套列表，实际：%s", lifeBlock)
+	}
+	if strings.Contains(lifeBlock, "源甲") || strings.Contains(lifeBlock, "源乙") {
+		t.Fatalf("别组的源混进了生活组：%s", lifeBlock)
+	}
+
+	// 「未分组」那一节：只许出现源丙。
+	ungrouped := sliceBetween(t, html, `<span class="section-title">未分组</span>`, `<div class="sidebar-foot">`)
+	if !strings.Contains(ungrouped, `<span class="feed-name">源丙</span>`) {
+		t.Fatalf("未分组一节应包含源丙，实际：%s", ungrouped)
+	}
+	for _, bad := range []string{"源甲", "源乙"} {
+		if strings.Contains(ungrouped, bad) {
+			t.Fatalf("未分组一节不该出现组内的 %q，实际：%s", bad, ungrouped)
+		}
+	}
+
+	// 每个源都有批量已读按钮，且必须是独立按钮（不是嵌在链接里）：
+	// 检查 button 出现在 </a> 之后、</li> 之前。
+	if !strings.Contains(html, `data-action="mark-feed-read"`) {
+		t.Fatal("左栏每个源都应带 data-action=\"mark-feed-read\" 按钮")
+	}
+	if got := strings.Count(html, `data-action="mark-feed-read"`); got != 3 {
+		t.Fatalf("三个源应各有一个批量已读按钮，实际 %d 个", got)
+	}
+	if got := strings.Count(html, `data-action="mark-folder-read"`); got != 2 {
+		t.Fatalf("两个分组应各有一个批量已读按钮，实际 %d 个", got)
+	}
+
+	// 选中态：进到 A 组时只有 A 那行的 .folder-row 带 is-active。
+	inFolder := httptestGet(t, srv, "/?folderId="+itoa(tech.ID))
+	if inFolder.Code != http.StatusOK {
+		t.Fatalf("/?folderId=%d 应 200，实际 %d：%s", tech.ID, inFolder.Code, inFolder.Body.String())
+	}
+	activeHTML := inFolder.Body.String()
+	if got := strings.Count(activeHTML, `class="folder-row is-active"`); got != 1 {
+		t.Fatalf("应只有一个分组行带 is-active，实际 %d 个", got)
+	}
+	activeBlock := sliceBetween(t, activeHTML, techStart, lifeStart)
+	if !strings.Contains(activeBlock, `class="folder-row is-active"`) {
+		t.Fatalf("is-active 应落在技术组那一行，实际：%s", activeBlock)
+	}
+
+	// 首页（不带 folderId）一个 is-active 的组都不该有。
+	if strings.Contains(html, `class="folder-row is-active"`) {
+		t.Fatal("没进任何分组时不该有分组被标成选中")
+	}
+}

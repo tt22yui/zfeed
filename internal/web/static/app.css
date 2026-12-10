@@ -769,6 +769,84 @@ dialog::backdrop {
   list-style: none;
 }
 
+/* ---------- 左栏：分组 ---------- */
+
+/* 「刷新全部」与「添加订阅」并排放在 brand 行右侧，中间不留额外间距：
+   两个图标按钮本来就有 28px 的点击盒。 */
+.brand-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 小节头右侧的「管理分组」：与 section-title 同字号量级，靠下划色提示可点。 */
+.section-link {
+  font-size: 11px;
+  color: var(--ink-3);
+  border-bottom: 1px solid transparent;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.section-link:hover {
+  color: var(--ink);
+  border-bottom-color: var(--rule);
+}
+
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 分组行与源行同一套骨架：左边是可点的链接（吃掉剩余宽度），右边是批量已读按钮。
+   min-width: 0 是关键：flex item 默认 min-width: auto 会被长名字顶破，
+   省略号就永远出不来。 */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.folder-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink-2);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.folder-link:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+/* 当前分组：与 .nav-item.is-active 同一套语言（加重 + 提亮），不加底色，
+   否则一屏里会出现两种"选中"观感。 */
+.folder-row.is-active .folder-link {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.folder-row.is-active .feed-count {
+  color: var(--accent);
+}
+
+.folder-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- 左栏：订阅源 ---------- */
 
 .feed-list {
@@ -780,10 +858,25 @@ dialog::backdrop {
   list-style: none;
 }
 
+/* 组内嵌套：左边缩进 + 一条细线，表明层级；线用 --rule，深色下自动跟着变。 */
+.feed-list-nested {
+  margin-left: 10px;
+  padding-left: 8px;
+  border-left: 1px solid var(--rule);
+}
+
+.feed-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .feed-link {
   display: flex;
   align-items: center;
   gap: 9px;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 32px;
   padding: 0 10px;
   border-radius: 7px;
@@ -849,6 +942,26 @@ dialog::backdrop {
 .icon-btn-sm {
   width: 22px;
   height: 22px;
+}
+
+/* 行尾的批量已读按钮：平时压到 .45 透明，避免一屏几十个勾抢注意力；
+   hover / 键盘聚焦才亮起来。不设 display:none —— 那样键盘与读屏都摸不到它。 */
+.row-action {
+  opacity: 0.45;
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.feed-item:hover .row-action,
+.folder-row:hover .row-action,
+.row-action:focus-visible {
+  opacity: 1;
+}
+
+/* 触屏没有 hover，压暗等于永远看不见：直接常亮。 */
+@media (hover: none) {
+  .row-action {
+    opacity: 1;
+  }
 }
 
 /* favicon 占位色块：五档色，按标题哈希固定。取值在 :root 与深色块里各配一组。 */
@@ -1153,6 +1266,17 @@ dialog::backdrop {
     height: 40px;
   }
 
+  /* 触屏上批量已读是常用操作，22px 太小点不中；行高由 .feed-link 决定，
+     按钮长到 30px 也不会把行撑开。 */
+  .folder-link {
+    height: 40px;
+  }
+
+  .row-action {
+    width: 30px;
+    height: 30px;
+  }
+
   .article {
     padding: 8px 0 80px;
   }
@@ -1224,9 +1348,15 @@ dialog::backdrop {
 /* 只用 --rule 做每行下划线：没有外框、没有斑马纹、没有阴影（视觉约定 2）。 */
 .feeds-table {
   width: 100%;
-  min-width: 760px;
+  min-width: 860px;
   border-collapse: collapse;
   font-size: 13px;
+}
+
+/* 分组表只有 5 列，用不上订阅源表那条 860px 的下限：
+   给它自己的下限，否则窄屏上会多出一条本来不必存在的横向滚动条。 */
+#folders-table {
+  min-width: 460px;
 }
 
 .feeds-table th {
@@ -1257,6 +1387,12 @@ dialog::backdrop {
 
 .feeds-col-url {
   width: 24%;
+}
+
+/* 分组下拉那一列的宽度按「4 个汉字 + 箭头」量出来：
+   再窄，常见分组名（如「技术周刊」）就会被原生箭头切掉。 */
+.feeds-col-folder {
+  width: 132px;
 }
 
 .feeds-col-time {
@@ -1295,6 +1431,23 @@ dialog::backdrop {
 
 .feeds-input-title {
   font-weight: 500;
+}
+
+/* 分组下拉沿用 .feeds-input 的「平时无框、hover 显形」外观。
+   原生下拉面板的配色由 color-scheme 决定（:root 是 light，深色主题覆盖成 dark），
+   所以深色下弹出的列表也是深底浅字，不会出现一块白底。
+   这里不再自绘箭头：换掉 appearance 就要自己补背景图（CSP 下还不能用内联 SVG 的
+   data: URI 之外的写法），成本远大于收益。 */
+.feeds-select {
+  cursor: pointer;
+  /* 原生箭头自带一点内边距，右侧再收 2px 让列宽够用 */
+  padding-right: 2px;
+  text-overflow: ellipsis;
+}
+
+.feeds-select:disabled {
+  color: var(--ink-3);
+  cursor: default;
 }
 
 .feeds-num {
@@ -1411,6 +1564,52 @@ dialog::backdrop {
   display: none;
 }
 
+/* ---------- 设置页：新建分组 ---------- */
+
+/* 输入框吃掉剩余宽度，按钮按内容定宽，两者同一基线。 */
+.folder-create {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  max-width: 420px;
+}
+
+/* 与表格里的就地编辑不同：这是常驻输入框，平时就该看出「这里可以打字」，
+   所以给它常态边框 + 输入框底色（都用变量，深色下自动是深底浅字）。 */
+.folder-new-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-color: var(--rule);
+  background: var(--bg-field);
+}
+
+/* 按钮尺寸对齐 .feeds-input 的行高（4px + 6px 内边距 + 13px 字），
+   让输入框与按钮一样高，不至于一个 26px 一个 34px。 */
+.folder-create-btn {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.folder-create-btn:hover:enabled {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 禁用态沿用 .feeds-action:disabled 的语言：变灰 + 不给手型。 */
+.folder-create-btn:disabled {
+  color: var(--ink-3);
+  border-color: var(--rule);
+  cursor: default;
+}
+
 @media (max-width: 899px) {
   .page-settings .settings {
     padding-left: 16px;
@@ -1422,9 +1621,14 @@ dialog::backdrop {
     min-height: 40px;
   }
 
-  /* 窄屏不硬挤 8 列：留住横向滚动，表格自己撑开。 */
+  /* 窄屏不硬挤 9 列：留住横向滚动，表格自己撑开。
+     下限比宽屏那档小一点，让两侧内边距收窄后仍然能一次看到「名称 + 分组」。 */
   .feeds-table {
-    min-width: 720px;
+    min-width: 820px;
+  }
+
+  #folders-table {
+    min-width: 440px;
   }
 }
 
@@ -1433,7 +1637,7 @@ dialog::backdrop {
 /* 要求是「只有表格在自己的容器里横滑，页面本身不许出现横向滚动条」。
    实现上靠三点，别往里加 width:100vw 之类的东西：
    1. .feeds-scroll 是块级元素，宽度跟着 .settings 的内容盒走（不会被子元素撑宽），
-      overflow-x: auto 让它自己成为滚动容器，760px 的表格只在这里溢出；
+      overflow-x: auto 让它自己成为滚动容器，860px 的表格只在这里溢出；
    2. position: relative 是必须的，不是装饰：表格单元格里那些 .visually-hidden
       标签是 position: absolute 且没有别的定位祖先，包含块会落到初始包含块上，
       于是逃出滚动容器的裁剪，把文档撑宽约 20px（实测 380 视口下

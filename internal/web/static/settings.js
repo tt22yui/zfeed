@@ -1,22 +1,31 @@
-// 竹简 zfeed — 设置页的订阅源管理，原生 JS，无框架、无构建链。
+// 竹简 zfeed — 设置页：订阅源与分组的管理，原生 JS，无框架、无构建链。
 //
-// 只做八件事：
+// 只做十三件事：
 // 1. 改标题（PATCH title）
 // 2. 改抓取间隔（PATCH intervalMin）
 // 3. 改缓存上限（PATCH maxEntries）
-// 4. 刷单个源（POST /refresh）
-// 5. 删源（DELETE，先过原生 dialog 确认）
-// 6. 轻提示
-// 7. 阅读偏好（localStorage）：正文滚到底自动标已读
-// 8. 外观偏好（localStorage）：浅色 / 深色 / 跟随系统
+// 4. 改所属分组（PATCH folderId，0 = 移出分组）
+// 5. 刷单个源（POST /refresh）
+// 6. 删源（DELETE，先过原生 dialog 确认）
+// 7. 新建分组（POST /api/folders）
+// 8. 改分组名（PATCH /api/folders/{id}）
+// 9. 调分组顺序（POST /api/folders/{id}/move）
+// 10. 删分组（DELETE，同样先过 dialog 确认）
+// 11. 轻提示
+// 12. 阅读偏好（localStorage）：正文滚到底自动标已读
+// 13. 外观偏好（localStorage）：浅色 / 深色 / 跟随系统
 //
 // 行的 HTML 全部由服务端模板产出，这里只改 value / textContent / class，
 // 不拼任何结构（CSP 也禁掉了内联脚本与 eval）。
 //
-// 与后端的约定（改之前先读 internal/server/api.go）：
-//   PATCH  /api/feeds/{id}         → {feed: {...}}  返回更新后的整行，直接拿来刷行
-//   DELETE /api/feeds/{id}         → {ok: true}
-//   POST   /api/feeds/{id}/refresh → {inserted: n}  不返回 feed
+// 与后端的约定（改之前先读 internal/server/api.go、internal/server/folders_api.go）：
+//   PATCH  /api/feeds/{id}          → {feed: {...}}  返回更新后的整行，直接拿来刷行
+//   DELETE /api/feeds/{id}          → {ok: true}
+//   POST   /api/feeds/{id}/refresh  → {inserted: n}  不返回 feed
+//   POST   /api/folders             → 201 {id,name,position,…}（新建的组一定是空的，计数为 0）
+//   PATCH  /api/folders/{id}        → {…}（已回读过 FeedCount / UnreadCount）
+//   DELETE /api/folders/{id}        → {deleted: true}  源不删，靠外键 ON DELETE SET NULL 解绑
+//   POST   /api/folders/{id}/move   → {folders: [...]}  整段顺序重排后的全量列表
 //
 // 所有写操作都必须带 Content-Type: application/json，否则 csrfGuard 直接 403
 // （见 internal/server/middleware.go）——DELETE 没有请求体也一样要带。
@@ -41,6 +50,10 @@
   var MAX_ENTRIES_MIN = 50;
   var MAX_ENTRIES_MAX = 5000;
 
+  // 与 internal/store/folders.go 的 MaxFolderNameLen 一致（按 rune 算）。
+  // 输入框上的 maxlength 只挡得住键盘输入，粘贴与拖放由这里再挡一道。
+  var FOLDER_NAME_MAX = 64;
+
   // 重载后要显示的提示。
   var FLASH_KEY = "zfeed.settings.flash";
 
@@ -49,12 +62,26 @@
   var dialogText = document.getElementById("feed-delete-text");
   var confirmButton = dialog ? dialog.querySelector('[data-action="confirm-delete"]') : null;
 
+  // 分组面板的三样东西：表格行（改名/排序/删除）、底部新建输入框、删除确认框。
+  // 全部允许为 null：模板与 JS 是分开部署的，旧模板配新 JS 时不该整页报错。
+  var folderTbody = document.querySelector("#folders-table tbody");
+  var folderNewName = document.getElementById("folder-new-name");
+  var folderCreateButton = document.querySelector('[data-action="folder-create"]');
+  var folderDialog = document.getElementById("folder-delete-dialog");
+  var folderDialogText = document.getElementById("folder-delete-text");
+  var folderConfirmButton = folderDialog ? folderDialog.querySelector('[data-action="confirm-folder-delete"]') : null;
+
   // 同一个源同时只允许一个写请求在飞；键是 feed id。
   // 用 Object.create(null) 而不是 {}：别让 __proto__ 之类的键名生效。
   var busy = Object.create(null);
 
+  // 分组行同理，键是 folder id。两张表分开记：id 空间不同，
+  // 共用一个 map 会让「源 3 在飞」把「分组 3」也一起锁住。
+  var folderBusy = Object.create(null);
+
   // 等待确认删除的行。
   var pendingDelete = null;
+  var pendingFolderDelete = null;
 
   /* ---------- 轻提示 ---------- */
 
@@ -181,14 +208,49 @@
     return row.querySelector('[data-field="' + field + '"]');
   }
 
-  // 禁用整行：输入框与按钮都改不到数据，也不会给出「点了没反应」的错觉。
+  // 禁用整行：输入框、下拉与按钮都改不到数据，也不会给出「点了没反应」的错觉。
   function setBusy(row, on) {
     var id = feedID(row);
     if (on) busy[id] = true;
     else delete busy[id];
 
-    var controls = row.querySelectorAll("input, button");
+    var controls = row.querySelectorAll("input, button, select");
     for (var i = 0; i < controls.length; i++) controls[i].disabled = on;
+  }
+
+  /* ---------- 分组行的小工具 ---------- */
+
+  // 与 rowOf 同构，只是把 data-feed-id 换成 data-folder-id。
+  // 两张表的行不会互相嵌套，所以不需要更聪明的判断。
+  function folderRowOf(el) {
+    var node = el;
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute("data-folder-id")) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function folderID(row) {
+    return Number(row.getAttribute("data-folder-id"));
+  }
+
+  // 分组行里可禁用的不只有 input/button —— 顺带算上 select，
+  // 将来分组表加下拉时不会漏（源表那条下拉另有自己的锁）。
+  function setFolderBusy(row, on) {
+    var id = folderID(row);
+    if (on) folderBusy[id] = true;
+    else delete folderBusy[id];
+
+    var controls = row.querySelectorAll("input, button, select");
+    for (var i = 0; i < controls.length; i++) controls[i].disabled = on;
+  }
+
+  // 后端按 rune 计长（internal/store/folders.go 的 MaxFolderNameLen），
+  // 这里也按码点数，别用 String.length —— 那数的是 UTF-16 码元，
+  // 一个 emoji 会算成 2，前后端就会对「64 个字符」给出不同答案。
+  function charCount(text) {
+    return Array.from(text).length;
   }
 
   function setValue(row, field, value) {
@@ -444,6 +506,202 @@
       });
   }
 
+  /* ---------- 分组：新建 / 改名 / 排序 / 删除 ---------- */
+
+  // 新建分组。
+  //
+  // 空名与超长在本地先拦一道：省一次往返，也让错误提示贴着输入框出现。
+  // 但**不能**只靠本地判断 —— 名字归一化（TrimSpace + rune 计长）在服务端
+  // （internal/store/folders.go 的 normalizeFolderName）才是权威，
+  // 这里只是提前反馈，后端 400 仍然要照常兜底（见 .catch）。
+  function createFolder() {
+    if (!folderNewName) return;
+
+    var name = String(folderNewName.value || "").trim();
+    if (!name) {
+      toast("分组名不能为空");
+      folderNewName.focus();
+      return;
+    }
+    if (charCount(name) > FOLDER_NAME_MAX) {
+      toast("分组名最长 " + FOLDER_NAME_MAX + " 个字符");
+      folderNewName.focus();
+      return;
+    }
+
+    if (folderCreateButton) folderCreateButton.disabled = true;
+
+    apiJSON("POST", "/api/folders", { name: name })
+      .then(function () {
+        // 分组面板要多一行、左栏也要多一节，「存储」里的分组数也变了：
+        // 三处数字全在服务端渲染，整页重取最省事也不会漏。
+        flashAndReload("已建分组");
+      })
+      .catch(function (err) {
+        toast(err.message || "新建分组失败");
+        if (folderCreateButton) folderCreateButton.disabled = false;
+      });
+  }
+
+  // 改分组名：与源的标题同风格 —— change 提交，回车即失焦。
+  //
+  // 与 commitTitle 的唯一区别是不重载：改名不动任何计数（FeedCount / UnreadCount
+  // 都按 id 关联，名字只影响显示）。设置页没有左栏，所以连侧栏都不用刷。
+  function commitFolderName(input) {
+    var row = folderRowOf(input);
+    if (!row) return;
+
+    var next = String(input.value || "").trim();
+    var origin = String(input.defaultValue || "").trim();
+
+    if (next === origin) {
+      input.value = input.defaultValue;
+      return;
+    }
+    if (!next) {
+      input.value = input.defaultValue;
+      toast("分组名不能为空");
+      return;
+    }
+    if (charCount(next) > FOLDER_NAME_MAX) {
+      input.value = input.defaultValue;
+      toast("分组名最长 " + FOLDER_NAME_MAX + " 个字符");
+      return;
+    }
+
+    var id = folderID(row);
+    if (folderBusy[id]) return;
+
+    setFolderBusy(row, true);
+    apiJSON("PATCH", "/api/folders/" + id, { name: next })
+      .then(function (data) {
+        // 以服务端归一化后的名字为准（可能被 trim 过），别把用户输入当真理。
+        var saved = data && typeof data.name === "string" ? data.name : next;
+        input.value = saved;
+        input.defaultValue = saved;
+        toast("已改名");
+      })
+      .catch(function (err) {
+        input.value = input.defaultValue;
+        toast(err.message || "改名失败");
+      })
+      .then(function () {
+        setFolderBusy(row, false);
+      });
+  }
+
+  // 上移 / 下移：position 由服务端按当前顺序整体重写，
+  // 前端把两行调换只会得到一份和服务端不一样的顺序，所以一律整页重取。
+  // 越界移动（已在顶部还上移）是幂等的：服务端回 200、顺序不变，这里也会重载一次，
+  // 代价只是一次刷新，比在前端猜「我是不是已经在顶部」可靠。
+  function moveFolder(row, direction) {
+    var id = folderID(row);
+    if (folderBusy[id]) return;
+
+    setFolderBusy(row, true);
+    apiJSON("POST", "/api/folders/" + id + "/move", { direction: direction })
+      .then(function () {
+        flashAndReload("已调整顺序");
+      })
+      .catch(function (err) {
+        toast(err.message || "调整顺序失败");
+        setFolderBusy(row, false);
+      });
+  }
+
+  function closeFolderDialog() {
+    if (!folderDialog) return;
+    if (typeof folderDialog.close === "function") folderDialog.close();
+    else folderDialog.removeAttribute("open");
+  }
+
+  // 删分组必须二次确认，且文案要把「源不会被删」说清楚：
+  // 这是全站唯一一个「删了之后东西还在、只是归位变了」的破坏性操作，
+  // 用户很容易以为连源一起没了。
+  function askDeleteFolder(row) {
+    if (folderBusy[folderID(row)]) return;
+
+    pendingFolderDelete = row;
+    var input = fieldInput(row, "folder-name");
+    var name = input ? String(input.value || "").trim() : "";
+    if (folderDialogText) {
+      folderDialogText.textContent =
+        "删除分组「" + (name || "这个分组") + "」？里面的订阅源不会被删除，会变成未分组。";
+    }
+
+    if (folderDialog) {
+      if (typeof folderDialog.showModal === "function") folderDialog.showModal();
+      else folderDialog.setAttribute("open", "");
+    }
+  }
+
+  function confirmDeleteFolder() {
+    var row = pendingFolderDelete;
+    pendingFolderDelete = null;
+    closeFolderDialog();
+    if (!row) return;
+
+    var id = folderID(row);
+    if (folderBusy[id]) return;
+
+    setFolderBusy(row, true);
+    if (folderConfirmButton) folderConfirmButton.disabled = true;
+
+    apiJSON("DELETE", "/api/folders/" + id, undefined)
+      .then(function (data) {
+        if (data && data.deleted === false) throw new Error("删除分组失败");
+        // 删完源变未分组：分组面板、订阅源表的分组下拉、左栏全都要重画。
+        flashAndReload("已删除分组，源已变为未分组");
+      })
+      .catch(function (err) {
+        setFolderBusy(row, false);
+        toast(err.message || "删除分组失败");
+        if (folderConfirmButton) folderConfirmButton.disabled = false;
+      });
+  }
+
+  /* ---------- 源改分组 ---------- */
+
+  // 下拉的「服务端确认值」不能读 defaultValue —— 那是 input 才有的属性。
+  // 模板给选中项写了 selected 属性，用户改选之后这个属性仍在原选项上
+  // （改的是 selectedness，不是属性），所以 option[selected] 永远是基线，正好能用。
+  function selectedFolderID(select) {
+    var option = select.querySelector("option[selected]");
+    return option ? Number(option.value) : 0;
+  }
+
+  // 源改分组：folderId=0 就是「移出分组」（库里写 NULL，
+  // 接口层只拒绝负数，见 internal/server/api.go 的 handlePatchFeed）。
+  //
+  // 不复用 patchFeed：那条路上的 applyFeed 只认 feed 自带的几个字段，
+  // 而分组变化影响的是**别的表**（分组的源数/未读、左栏分组树），
+  // 响应里的 feed 一个数字都没变，就地刷行会留下一屏旧数字。
+  function assignFolder(row, select) {
+    var id = feedID(row);
+    if (busy[id]) return;
+
+    var origin = selectedFolderID(select);
+    var next = Number(select.value);
+    if (!isFinite(next) || next < 0 || Math.floor(next) !== next) {
+      select.value = String(origin);
+      toast("分组选择不合法");
+      return;
+    }
+    if (next === origin) return;
+
+    setBusy(row, true);
+    apiJSON("PATCH", "/api/feeds/" + id, { folderId: next })
+      .then(function () {
+        flashAndReload("已分组");
+      })
+      .catch(function (err) {
+        // 选中态得还原，否则下拉会显示一个没生效的分组。
+        select.value = String(origin);
+        setBusy(row, false);
+        toast(err.message || "改分组失败");
+      });
+  }
+
   /* ---------- 事件绑定 ---------- */
 
   function bindTitle(input) {
@@ -471,6 +729,26 @@
     });
   }
 
+  function bindFolderName(input) {
+    input.addEventListener("change", function () {
+      commitFolderName(input);
+    });
+    // 回车当失焦：change 随后由 blur 触发，不会重复提交（与 bindTitle 同）。
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+  }
+
+  function bindFolderSelect(select) {
+    select.addEventListener("change", function () {
+      var row = rowOf(select);
+      if (row) assignFolder(row, select);
+    });
+  }
+
   if (tbody) {
     // 操作按钮走事件委托：一行一个监听器太碎。
     tbody.addEventListener("click", function (event) {
@@ -494,6 +772,48 @@
       if (inputs[i].getAttribute("data-field") === "title") bindTitle(inputs[i]);
       else bindNumber(inputs[i]);
     }
+
+    // 分组下拉：选完就提交，没有「保存」按钮（与这一页其它就地编辑一致）
+    var selects = tbody.querySelectorAll("select[data-field]");
+    for (var j = 0; j < selects.length; j++) {
+      if (selects[j].getAttribute("data-field") === "folderId") bindFolderSelect(selects[j]);
+    }
+  }
+
+  if (folderTbody) {
+    // 与订阅源表同一套委托写法：按钮在行内，行上有 data-folder-id。
+    folderTbody.addEventListener("click", function (event) {
+      var node = event.target;
+      while (node && node !== folderTbody) {
+        if (node.getAttribute && node.getAttribute("data-action")) break;
+        node = node.parentNode;
+      }
+      if (!node || node === folderTbody) return;
+
+      var row = folderRowOf(node);
+      if (!row) return;
+
+      var action = node.getAttribute("data-action");
+      if (action === "folder-up") moveFolder(row, "up");
+      else if (action === "folder-down") moveFolder(row, "down");
+      else if (action === "folder-delete") askDeleteFolder(row);
+    });
+
+    var nameInputs = folderTbody.querySelectorAll('input[data-field="folder-name"]');
+    for (var k = 0; k < nameInputs.length; k++) bindFolderName(nameInputs[k]);
+  }
+
+  // 新建分组：按钮与回车两条入口，都归到 createFolder。
+  // 回车不靠 blur/change —— 这个输入框没有 change 语义（它不在某一行里）。
+  if (folderCreateButton) folderCreateButton.addEventListener("click", createFolder);
+
+  if (folderNewName) {
+    folderNewName.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        createFolder();
+      }
+    });
   }
 
   if (dialog) {
@@ -516,6 +836,30 @@
     // Esc 关闭时也要清掉待删除的行，否则下次打开会串行。
     dialog.addEventListener("close", function () {
       pendingDelete = null;
+    });
+  }
+
+  // 删分组的确认框：结构与删源那个完全一致，只是文案与后果不同。
+  // 两个 dialog 各自一套监听，不抽公共函数 —— 一抽就会把两套 pendingXxx
+  // 合并成一个「当前待删对象」，而这两个框在页面上是可以先后打开的。
+  if (folderDialog) {
+    var cancelFolder = folderDialog.querySelector('[data-action="cancel-folder-delete"]');
+    if (cancelFolder) {
+      cancelFolder.addEventListener("click", function () {
+        pendingFolderDelete = null;
+        closeFolderDialog();
+      });
+    }
+    if (folderConfirmButton) folderConfirmButton.addEventListener("click", confirmDeleteFolder);
+
+    folderDialog.addEventListener("click", function (event) {
+      if (event.target === folderDialog) {
+        pendingFolderDelete = null;
+        closeFolderDialog();
+      }
+    });
+    folderDialog.addEventListener("close", function () {
+      pendingFolderDelete = null;
     });
   }
 

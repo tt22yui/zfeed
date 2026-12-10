@@ -443,3 +443,130 @@ func TestLastFetchRelText(t *testing.T) {
 func itoa(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
+
+// TestSettingsPageFoldersPanel 盯住分组面板与「源归组」下拉：
+//
+//   - 空库时面板在、表格藏起来（hidden），空状态文案可见；
+//   - 有分组时渲染出 #folders-table 的每一行（改名输入框、排序、删除按钮）；
+//   - 新建分组的常驻输入框与服务端约定的 maxlength=64 在；
+//   - 订阅源表每一行都有一个 data-field="folderId" 的下拉，
+//     且「未分组」写 value="0"（接口层约定 0 = 移出分组）、选中态跟着源的真实归属走。
+//
+// 这一条同时守住「模板与 pages.go 的数据结构没对歪」：settingsFeedView.FolderID
+// 少传一次，下拉就会全体显示「未分组」，肉眼看设置页很容易漏掉。
+func TestSettingsPageFoldersPanel(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	ctx := context.Background()
+
+	t.Run("没有分组", func(t *testing.T) {
+		code, html := getSettings(t, srv)
+		if code != http.StatusOK {
+			t.Fatalf("/settings 应 200，实际 %d", code)
+		}
+		if !strings.Contains(html, `id="folders"`) {
+			t.Fatal("分组面板应常驻，不能因为没分组就整块不渲染")
+		}
+		if !strings.Contains(html, `id="folder-new-name"`) {
+			t.Fatal("没有分组时更要有新建入口")
+		}
+		if !strings.Contains(html, `maxlength="64"`) {
+			t.Fatal("分组名输入框应带 maxlength=\"64\"（与 store 的 MaxFolderNameLen 一致）")
+		}
+		if strings.Contains(html, `id="folders-table-wrap"`) && !strings.Contains(html, `id="folders-table-wrap" hidden`) {
+			t.Fatal("没有分组时应把分组表格藏起来（hidden）")
+		}
+		if !strings.Contains(html, "还没有分组") {
+			t.Fatal("空状态文案应渲染出来")
+		}
+	})
+
+	tech, err := st.CreateFolder(ctx, "技术")
+	if err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+	// 第二个组只用来看「排序按钮按行成对出现」，不挂源。
+	if _, err := st.CreateFolder(ctx, "生活"); err != nil {
+		t.Fatalf("创建分组失败: %v", err)
+	}
+
+	grouped := mustCreateSettingsFeed(t, st, "https://grouped.example.com/feed", "组内源")
+	if _, err := st.UpdateFeed(ctx, grouped.ID, store.FeedUpdate{FolderID: &tech.ID}); err != nil {
+		t.Fatalf("把源挂到分组失败: %v", err)
+	}
+	loose := mustCreateSettingsFeed(t, st, "https://loose.example.com/feed", "散源")
+
+	code, html := getSettings(t, srv)
+	if code != http.StatusOK {
+		t.Fatalf("/settings 应 200，实际 %d", code)
+	}
+
+	for _, want := range []string{
+		`id="folders-table"`,
+		`id="folder-new-name"`,
+		`data-action="folder-create"`,
+		`data-folder-id="` + itoa(tech.ID) + `"`,
+		`data-field="folder-name"`,
+		`data-action="folder-up"`,
+		`data-action="folder-down"`,
+		`data-action="folder-delete"`,
+		// 删分组的确认框必须在 DOM 里：settings.js 是 defer，
+		// 找不到就只剩一个「点了没反应」的删除按钮。
+		`id="folder-delete-dialog"`,
+		`订阅源不会被删除`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("设置页应包含 %q，实际 HTML：%s", want, html)
+		}
+	}
+
+	// 两个组 → 两组排序/删除按钮。
+	if got := strings.Count(html, `data-action="folder-up"`); got != 2 {
+		t.Fatalf("两个分组应各有一个上移按钮，实际 %d 个", got)
+	}
+
+	// 每个源一行下拉。
+	if got := strings.Count(html, `data-field="folderId"`); got != 2 {
+		t.Fatalf("两个源应各有一个分组下拉，实际 %d 个", got)
+	}
+
+	// 组内源那一行：选中「技术」，且「未分组」没被选中。
+	groupedRow := feedRowSlice(t, html, grouped.ID)
+	if !strings.Contains(groupedRow, `<option value="`+itoa(tech.ID)+`" selected>技术</option>`) {
+		t.Fatalf("组内源的分组下拉应选中「技术」，实际：%s", groupedRow)
+	}
+	if !strings.Contains(groupedRow, `<option value="0">未分组</option>`) {
+		t.Fatalf("「未分组」选项的 value 必须是 0（接口层约定 0 = 移出分组），实际：%s", groupedRow)
+	}
+
+	// 散源那一行：选中「未分组」。
+	looseRow := feedRowSlice(t, html, loose.ID)
+	if !strings.Contains(looseRow, `<option value="0" selected>未分组</option>`) {
+		t.Fatalf("未归组的源应选中「未分组」，实际：%s", looseRow)
+	}
+}
+
+// feedRowSlice 截出订阅源表里某一行的 HTML。
+//
+// 行的顺序由 ListFeeds 决定（按标题排），测试里不该假设谁在前谁在后，
+// 所以用「本行的 data-feed-id 到下一个 data-feed-id（或表格结束）」来切。
+func feedRowSlice(t *testing.T, html string, feedID int64) string {
+	t.Helper()
+
+	marker := `data-feed-id="` + itoa(feedID) + `"`
+	i := strings.Index(html, marker)
+	if i < 0 {
+		t.Fatalf("设置页里找不到源 %d 的行", feedID)
+	}
+	rest := html[i+len(marker):]
+
+	next := strings.Index(rest, `data-feed-id="`)
+	end := strings.Index(rest, `id="feed-delete-dialog"`)
+	switch {
+	case next >= 0 && (end < 0 || next < end):
+		return rest[:next]
+	case end >= 0:
+		return rest[:end]
+	default:
+		return rest
+	}
+}

@@ -9,6 +9,7 @@
 // 6. 阅读区工具条：已读 / 星标 / 全文抓取（PATCH、POST /api/entries/…）
 // 7. 正文滚过 70% 且停留 2s → 静默标已读（可用 localStorage 关掉）
 // 8. 左栏 favicon 加载失败时回落到首字母块
+// 9. 左栏「全部已读」：按源、按分组（POST /api/entries/mark-read）
 //
 // 列表项与正文的 HTML 只存在于服务端模板里，这里不拼任何内容结构。
 // 唯一的例外是标签文案（textContent）与一个角标 <span> 的增删——
@@ -496,8 +497,25 @@
     return "all";
   }
 
+  // 轮询左栏时要带上当前作用域（源 / 分组）。
+  //
+  // 左栏的选中态是按「view **加** filter」判的（见 partials/sidebar.html 里
+  // 分组行的 is-active），服务端只能从查询串里知道用户在哪个源/哪个组上。
+  // 只传 view 的话，60 秒一次轮询就会把高亮换成「全部」——
+  // 用户在分组里读着文章，左边那一行会自己暗掉。
+  // 取值与 listQuery 同源：读 #entry-list 上服务端渲染的 data-*，不猜 URL。
+  function currentScopeQuery() {
+    var q = new URLSearchParams();
+    var d = (list && list.dataset) || {};
+    if (d.feedId && d.feedId !== "0") q.set("feedId", d.feedId);
+    if (d.folderId && d.folderId !== "0") q.set("folderId", d.folderId);
+    return q;
+  }
+
   function refreshSidebar() {
-    fetch("/partials/sidebar?view=" + encodeURIComponent(currentView()))
+    var q = currentScopeQuery();
+    q.set("view", currentView());
+    fetch("/partials/sidebar?" + q.toString())
       .then(function (res) {
         return res.ok ? res.text() : "";
       })
@@ -508,6 +526,50 @@
       .catch(function () {
         // 轮询失败静默处理，下一次再试。
       });
+  }
+
+  /* ---------- 左栏「全部已读」 ---------- */
+
+  // 当前列表是不是正好在显示这个范围：是这个源、是这个分组，或者正在看「未读」。
+  // 判断依据读 #entry-list 上的 data-*（服务端渲染的筛选条件），不猜 URL：
+  // 同一份筛选在 ?view=unread 与 ?unread=1 两种写法下都成立。
+  function listShowsScope(payload) {
+    var d = (list && list.dataset) || {};
+    if (d.unread === "1") return true;
+    if (payload.feedId) return d.feedId === String(payload.feedId);
+    if (payload.folderId) return d.folderId === String(payload.folderId);
+    return false;
+  }
+
+  // 左栏每条源 / 每个分组右侧的勾按钮 = 「把这一个范围内的文章全部标已读」。
+  //
+  // 范围只由 payload 里那一个字段决定（internal/server/entries-api 的 handleMarkRead：
+  // ids > feedId > folderId > 全库）。注意「一个范围都不给」等于**全库**全部已读，
+  // 而 JSON.stringify(NaN) → null 恰好就是「没给」，所以这里必须先校验 id 是正整数：
+  // 一个读歪的 data 属性不该有机会把整库未读清空。
+  //
+  // 成功后无条件刷左栏（未读数变了），列表只在正在看这个范围时才重取：
+  // 别的地方标已读不该把用户的滚动位置与已加载的分页重置掉。
+  function markAllRead(trigger, payload) {
+    var scope = payload.feedId ? payload.feedId : payload.folderId;
+    if (!isFinite(scope) || scope <= 0 || Math.floor(scope) !== scope) return;
+    if (trigger.disabled) return;
+
+    trigger.disabled = true;
+    apiJSON("POST", "/api/entries/mark-read", payload)
+      .then(function (data) {
+        var updated = data && typeof data.updated === "number" ? data.updated : 0;
+        toast(updated > 0 ? "已标记 " + updated + " 篇为已读" : "没有未读文章");
+        refreshSidebar();
+        if (listShowsScope(payload)) refreshList();
+      })
+      .catch(function (err) {
+        toast(err.message || "标记已读失败");
+        // 失败时这一行没变，按钮要能再点一次。
+        trigger.disabled = false;
+      });
+    // 成功路径不再放开按钮：refreshSidebar 会把整块 #sidebar 换成新的 HTML，
+    // 这个按钮节点连着自己的 disabled 一起被丢掉，新渲染的按钮本来就是可点的。
   }
 
   /* ---------- 添加订阅 ---------- */
@@ -619,6 +681,17 @@
         break;
       case "fetch-content":
         fetchContent(trigger);
+        break;
+      // 左栏行尾的两个勾按钮。挂在这条既有的 document 委托上是刻意的：
+      // 侧栏每 60s 会被 refreshSidebar 整块换掉，行上的监听器会随节点一起消失，
+      // 只有 document（不受 innerHTML 影响）上的委托能活下来。
+      // 它俩的 data-action 与下面几个既有动作不重名，也不会落进
+      // 「#entry-list [data-entry-id]」那条更早的分支（侧栏没有 data-entry-id）。
+      case "mark-feed-read":
+        markAllRead(trigger, { feedId: Number(trigger.dataset.feedId || "") });
+        break;
+      case "mark-folder-read":
+        markAllRead(trigger, { folderId: Number(trigger.dataset.folderId || "") });
         break;
       case "refresh-all":
         toast("正在刷新全部订阅源…");

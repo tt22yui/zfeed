@@ -245,6 +245,13 @@ func (s *Server) handlePatchFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 负数不是「移出分组」（那是 0），库里也没有负 id 的分组：
+	// 放过去只会在 store 层被 folderExists 判成「分组不存在」，语义更糊。
+	if req.FolderID != nil && *req.FolderID < 0 {
+		writeAPIError(w, http.StatusBadRequest, "invalid_id", "folderId 不能为负数")
+		return
+	}
+
 	upd := store.FeedUpdate{
 		FolderID:    req.FolderID,
 		IntervalMin: req.IntervalMin,
@@ -275,8 +282,9 @@ func (s *Server) handlePatchFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrFolderNotFound) {
-		// 分组 CRUD 不在这一轮范围内，但传错 folderId 属于请求参数问题，
-		// 必须回 4xx 而不是 500，否则调用方无法区分「我传错了」和「服务坏了」。
+		// 传一个不存在的 folderId 属于请求参数问题，必须回 4xx 而不是 500，
+		// 否则调用方无法区分「我传错了」和「服务坏了」。
+		// folderId=0 不走这条路：它是「移出分组」，store 会写 NULL 并正常返回。
 		writeAPIError(w, http.StatusBadRequest, "folder_not_found", "目标分组不存在")
 		return
 	}

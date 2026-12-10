@@ -1,11 +1,48 @@
+{{/* feed-item 是左栏里「一个订阅源」的完整一行：未分组列表与组内嵌套列表共用同一份结构，
+     否则两处迟早会长歪（角标、favicon 回落、批量已读按钮都要同步改两遍）。
+
+     批量已读按钮必须是 .feed-link 的**兄弟**节点：<a> 里嵌 <button> 是非法交互嵌套，
+     浏览器会把 </a> 提前闭合，导致点击区域与可访问名全乱。 */}}
+{{define "feed-item"}}
+<li class="feed-item" data-feed-id="{{.ID}}">
+  <a class="feed-link" href="/?feedId={{.ID}}" title="{{.URL}}">
+    {{/* 首字母块始终渲染：它是 favicon 的回落。图标用绝对定位盖在上面，
+         加载失败由 app.js 在 window 的捕获阶段加 .is-broken 把它藏掉，
+         露出底下的首字母（图片的 error 事件不冒泡，只能捕获）。 */}}
+    <span class="feed-avatar {{tone .Title}}"><span class="feed-initial">{{initial .Title}}</span>{{if .IconURL}}<img class="feed-icon" src="{{.IconURL}}" alt="" width="16" height="16" loading="lazy" decoding="async">{{end}}</span>
+    <span class="feed-name">{{.Title}}</span>
+    {{if .UnreadCount}}<span class="feed-count">{{.UnreadCount}}</span>{{end}}
+  </a>
+  <button class="icon-btn icon-btn-sm row-action" type="button"
+          data-action="mark-feed-read" data-feed-id="{{.ID}}"
+          title="全部标为已读" aria-label="把 {{.Title}} 全部标为已读">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 12.5l5 5L20 6.5"/>
+    </svg>
+  </button>
+</li>
+{{end}}
+
 {{define "sidebar"}}
 <div class="brand">
   <a class="brand-name" href="/">竹简</a>
-  <button class="icon-btn" type="button" data-action="add-feed" title="添加订阅" aria-label="添加订阅">
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-      <path d="M12 5v14M5 12h14"/>
-    </svg>
-  </button>
+  <div class="brand-actions">
+    {{/* 「刷新全部」放在 brand 行，不再跟着订阅源小节头走：源都归了组之后
+         「订阅源」那一节整个不出现，按钮跟着消失就说不通了。 */}}
+    {{if .Feeds}}
+    <button class="icon-btn" type="button" data-action="refresh-all" title="刷新全部" aria-label="刷新全部">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 11a8 8 0 1 0-2.3 6.3"/>
+        <path d="M20 5v6h-6"/>
+      </svg>
+    </button>
+    {{end}}
+    <button class="icon-btn" type="button" data-action="add-feed" title="添加订阅" aria-label="添加订阅">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
+    </button>
+  </div>
 </div>
 
 <nav class="nav">
@@ -29,44 +66,58 @@
 <div class="section">
   <div class="section-head">
     <span class="section-title">分组</span>
+    <a class="section-link" href="/settings#folders">管理分组</a>
   </div>
-  <p class="section-hint">暂无分组</p>
-</div>
-
-<div class="section">
-  <div class="section-head">
-    <span class="section-title">订阅源</span>
-    {{if .Feeds}}
-    <button class="icon-btn icon-btn-sm" type="button" data-action="refresh-all" title="刷新全部" aria-label="刷新全部">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M20 11a8 8 0 1 0-2.3 6.3"/>
-        <path d="M20 5v6h-6"/>
-      </svg>
-    </button>
-    {{end}}
-  </div>
-
-  {{if .Feeds}}
-  <ul class="feed-list">
-    {{range .Feeds}}
-    {{/* data-feed-id 给前端用：PATCH /api/entries/{id} 的响应带着该源的最新未读数，
-         前端按这个属性找到 li，就地改角标，不必为一次点击再拉一遍左栏片段。 */}}
-    <li class="feed-item" data-feed-id="{{.ID}}">
-      <a class="feed-link" href="/?feedId={{.ID}}" title="{{.URL}}">
-        {{/* 首字母块始终渲染：它是 favicon 的回落。图标用绝对定位盖在上面，
-             加载失败由 app.js 在 window 的捕获阶段加 .is-broken 把它藏掉，
-             露出底下的首字母（图片的 error 事件不冒泡，只能捕获）。 */}}
-        <span class="feed-avatar {{tone .Title}}"><span class="feed-initial">{{initial .Title}}</span>{{if .IconURL}}<img class="feed-icon" src="{{.IconURL}}" alt="" width="16" height="16" loading="lazy" decoding="async">{{end}}</span>
-        <span class="feed-name">{{.Title}}</span>
-        {{if .UnreadCount}}<span class="feed-count">{{.UnreadCount}}</span>{{end}}
-      </a>
+  {{if .Folders}}
+  <ul class="folder-list">
+    {{range .Folders}}
+    {{/* 选中态要 view 与 id 同时成立：只看 id 的话，从组里点进某个源
+         （?feedId=…&folderId=…）会把整个组也标成当前视图。 */}}
+    <li class="folder-item" data-folder-id="{{.Folder.ID}}">
+      <div class="folder-row{{if and (eq $.View "folder") (eq $.Filter.FolderID .Folder.ID)}} is-active{{end}}">
+        <a class="folder-link" href="/?folderId={{.Folder.ID}}">
+          <span class="folder-name">{{.Folder.Name}}</span>
+          {{if .Folder.UnreadCount}}<span class="feed-count">{{.Folder.UnreadCount}}</span>{{end}}
+        </a>
+        <button class="icon-btn icon-btn-sm row-action" type="button"
+                data-action="mark-folder-read" data-folder-id="{{.Folder.ID}}"
+                title="全部标为已读" aria-label="把分组 {{.Folder.Name}} 全部标为已读">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 12.5l5 5L20 6.5"/>
+          </svg>
+        </button>
+      </div>
+      {{if .Feeds}}
+      <ul class="feed-list feed-list-nested">
+        {{range .Feeds}}{{template "feed-item" .}}{{end}}
+      </ul>
+      {{end}}
     </li>
     {{end}}
   </ul>
   {{else}}
-  <p class="section-hint">暂无订阅源</p>
+  <p class="section-hint">暂无分组，去设置里新建</p>
   {{end}}
 </div>
+
+{{/* 源都归了组时这一节整个不出现：留一个空的「未分组」标题只是噪音。 */}}
+{{if .UngroupedFeeds}}
+<div class="section">
+  <div class="section-head">
+    <span class="section-title">{{if .Folders}}未分组{{else}}订阅源{{end}}</span>
+  </div>
+  <ul class="feed-list">
+    {{range .UngroupedFeeds}}{{template "feed-item" .}}{{end}}
+  </ul>
+</div>
+{{else if not .Folders}}
+<div class="section">
+  <div class="section-head">
+    <span class="section-title">订阅源</span>
+  </div>
+  <p class="section-hint">暂无订阅源</p>
+</div>
+{{end}}
 
 <div class="sidebar-foot">
   <a class="nav-item{{if eq .View "settings"}} is-active{{end}}" href="/settings">

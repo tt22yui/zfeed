@@ -375,3 +375,103 @@ func assertAPIError(t *testing.T, rec *httptest.ResponseRecorder, status int, co
 		t.Fatalf("错误体应带可读 message，实际 %s", rec.Body.String())
 	}
 }
+
+/* ---------- PATCH /api/feeds/{id} 的分组语义 ---------- */
+
+// feedFolderPatchResponse 只取 PATCH /api/feeds/{id} 响应里与分组有关的部分。
+// 其余键（title / intervalMin / …）由设置页的测试盯着，这里不重复钉。
+type feedFolderPatchResponse struct {
+	Feed struct {
+		ID       int64  `json:"id"`
+		FolderID *int64 `json:"folderId"`
+	} `json:"feed"`
+}
+
+// TestPatchFeedFolderIDZeroDetaches 守「未分组」这个下拉选项能不能真的生效。
+//
+// 前端把「未分组」提交成 folderId=0（这是唯一不需要额外中间态的写法），
+// 接口必须 200 且真的把 feeds.folder_id 写成 NULL —— 200 而没落库是最坏的一种成功。
+func TestPatchFeedFolderIDZeroDetaches(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	folder := mustCreateFolderAPI(t, srv, "技术")
+	feed := mustCreateSettingsFeed(t, st, "https://example.com/x.xml", "示例源")
+	mustAttachFeedToFolder(t, st, feed.ID, folder.ID)
+
+	rec := doWrite(t, srv, http.MethodPatch, "/api/feeds/"+itoa(feed.ID), `{"folderId":0}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("folderId=0 应 200，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+
+	var got feedFolderPatchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v（%s）", err, rec.Body.String())
+	}
+	if got.Feed.ID != feed.ID {
+		t.Fatalf("响应里的源 id 应为 %d，实际 %d", feed.ID, got.Feed.ID)
+	}
+	if got.Feed.FolderID != nil {
+		t.Fatalf("解绑后响应里的 folderId 应为 null，实际 %d", *got.Feed.FolderID)
+	}
+
+	// 回读一次库：响应说什么不算，ListFeeds 读出来的才算。
+	feeds, err := st.ListFeeds(context.Background())
+	if err != nil {
+		t.Fatalf("ListFeeds 失败: %v", err)
+	}
+	var found bool
+	for _, f := range feeds {
+		if f.ID != feed.ID {
+			continue
+		}
+		found = true
+		if f.FolderID != nil {
+			t.Fatalf("库里 folder_id 应为 NULL，实际 %d", *f.FolderID)
+		}
+	}
+	if !found {
+		t.Fatal("解绑把源本身弄丢了")
+	}
+
+	// 分组还在，且源数归零。
+	folders := mustListFolders(t, srv)
+	kept := findFolderByID(t, folders, folder.ID)
+	if kept.FeedCount != 0 {
+		t.Fatalf("解绑后分组源数应为 0，实际 %d", kept.FeedCount)
+	}
+}
+
+// TestPatchFeedNegativeFolderIDRejected 钉住「负数不是移出分组」：
+// 0 才是解绑，负数只可能是调用方传错，必须 400 而不是被当成「目标分组不存在」。
+func TestPatchFeedNegativeFolderIDRejected(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	folder := mustCreateFolderAPI(t, srv, "技术")
+	feed := mustCreateSettingsFeed(t, st, "https://example.com/y.xml", "示例源")
+	mustAttachFeedToFolder(t, st, feed.ID, folder.ID)
+
+	rec := doWrite(t, srv, http.MethodPatch, "/api/feeds/"+itoa(feed.ID), `{"folderId":-1}`)
+	assertAPIError(t, rec, http.StatusBadRequest, "invalid_id")
+
+	// 被拒的请求不能改动任何东西：源还挂在原来的分组下。
+	feeds, err := st.ListFeeds(context.Background())
+	if err != nil {
+		t.Fatalf("ListFeeds 失败: %v", err)
+	}
+	for _, f := range feeds {
+		if f.ID != feed.ID {
+			continue
+		}
+		if f.FolderID == nil || *f.FolderID != folder.ID {
+			t.Fatalf("400 之后源的 folder_id 应保持 %d，实际 %v", folder.ID, f.FolderID)
+		}
+	}
+}
+
+// TestPatchFeedUnknownFolderIDStill400 确认 0 这一支没有把既有校验带歪：
+// 一个不存在的正数 id 仍然是 400 folder_not_found（不是 500）。
+func TestPatchFeedUnknownFolderIDStill400(t *testing.T) {
+	srv, st := newSettingsTestServer(t)
+	feed := mustCreateSettingsFeed(t, st, "https://example.com/z.xml", "示例源")
+
+	rec := doWrite(t, srv, http.MethodPatch, "/api/feeds/"+itoa(feed.ID), `{"folderId":999999}`)
+	assertAPIError(t, rec, http.StatusBadRequest, "folder_not_found")
+}

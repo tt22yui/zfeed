@@ -44,11 +44,36 @@ type settingsFeedView struct {
 	ErrorCount int
 	LastError  string
 
+	// FolderID 是当前所属分组，nil 表示未分组。
+	// 「分组」那一列的下拉框按它选默认项；0 与 nil 在这一列是同一件事
+	// （都渲染成「未分组」），见 FolderIDOrZero。
+	FolderID *int64
+
 	// LastFetchAt 是原始 RFC3339 UTC 串，写到 data-last-fetch，
 	// 供前端刷新成功后即时重算相对时间。
 	LastFetchAt string
 	// LastFetchRel 是服务端算好的相对文案，JS 未加载时也有内容。
 	LastFetchRel string
+}
+
+// FolderIDOrZero 把「未分组」的 nil 折成 0，供模板在 <select> 里直接比大小。
+//
+// html/template 的 eq 不接受 *int64 与 int64 混比，模板里也没有解引用语法；
+// 与其在模板里塞一堆 printf 比较，不如在这里给一个确定的值。
+func (v settingsFeedView) FolderIDOrZero() int64 {
+	if v.FolderID == nil {
+		return 0
+	}
+	return *v.FolderID
+}
+
+// folderView 是左栏「分组」一节的一行：组本身 + 挂在它下面的源。
+//
+// 源在渲染前就分好桶，模板里只负责把两段结构摆出来 —— 模板不具备
+// 「按 folder_id 过滤一个切片」的能力，硬要在模板里做会变成嵌套 range + if。
+type folderView struct {
+	Folder store.Folder
+	Feeds  []store.Feed
 }
 
 // pageData 是所有页面与片段共用的渲染数据。
@@ -68,10 +93,13 @@ type pageData struct {
 	Stats store.EntryCounts
 
 	Feeds []store.Feed
-	// Folders 是左栏分组列表（带源数与未读数），顺序由 store 保证。
+	// Folders 是左栏分组树：每个组带着挂在它下面的源（顺序由 store 保证）。
 	// 它既给侧栏渲染用，也给「按分组过滤」时的页面标题用。
-	Folders []store.Folder
-	Items   []itemView
+	Folders []folderView
+	// UngroupedFeeds 是没归组的源，「订阅源」那一节只渲染它。
+	// Feeds（全量）保留给「有没有源」这类判断，两者不能互相替代。
+	UngroupedFeeds []store.Feed
+	Items          []itemView
 
 	// SettingsFeeds 只给设置页用：Feeds 原样带着 ETag 等内部字段，
 	// 表格改走这份裁剪过的视图。
@@ -107,18 +135,38 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 		return pageData{}, err
 	}
 
+	// 按 folder_id 把源分到各组下，没归组的进未分组。
+	//
+	// 桶内保持 ListFeeds 的原顺序（按标题），这里不再排一次：排序规则只该
+	// 在 store 里有一份，前端看到的左栏顺序和设置页表格顺序才对得上。
+	byFolder := make(map[int64][]store.Feed, len(folders))
+	ungrouped := make([]store.Feed, 0, len(feeds))
+	for _, f := range feeds {
+		if f.FolderID != nil && *f.FolderID > 0 {
+			byFolder[*f.FolderID] = append(byFolder[*f.FolderID], f)
+			continue
+		}
+		ungrouped = append(ungrouped, f)
+	}
+	folderViews := make([]folderView, len(folders))
+	for i, folder := range folders {
+		// 没有源的组这里拿到 nil，模板的 {{if .Feeds}} 正好跳过嵌套列表。
+		folderViews[i] = folderView{Folder: folder, Feeds: byFolder[folder.ID]}
+	}
+
 	return pageData{
-		Title:      title,
-		View:       view,
-		Counts:     counts,
-		Stats:      stats,
-		DBPath:     s.cfg.DBPath(),
-		Version:    s.version,
-		Feeds:      feeds,
-		Folders:    folders,
-		EmptyTitle: "还没有订阅源",
-		EmptyText:  "粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。",
-		Filter:     filter,
+		Title:          title,
+		View:           view,
+		Counts:         counts,
+		Stats:          stats,
+		DBPath:         s.cfg.DBPath(),
+		Version:        s.version,
+		Feeds:          feeds,
+		Folders:        folderViews,
+		UngroupedFeeds: ungrouped,
+		EmptyTitle:     "还没有订阅源",
+		EmptyText:      "粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。",
+		Filter:         filter,
 	}, nil
 }
 
@@ -236,10 +284,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // URL 里带着一个已经被删掉的组 id 是很常见的过期链接（删组之后浏览器
 // 还停在 /?folderId=7，或者从历史记录点进来），这种情况不能报错 ——
 // 列表本来就是空的，标题退化成通用文案「分组」即可。
-func folderTitle(folders []store.Folder, id int64) string {
+func folderTitle(folders []folderView, id int64) string {
 	for _, f := range folders {
-		if f.ID == id {
-			return f.Name
+		if f.Folder.ID == id {
+			return f.Folder.Name
 		}
 	}
 	return "分组"
@@ -300,6 +348,7 @@ func newSettingsFeedViews(feeds []store.Feed) []settingsFeedView {
 			EntryCount:   f.EntryCount,
 			ErrorCount:   f.ErrorCount,
 			LastError:    f.LastError,
+			FolderID:     f.FolderID,
 			LastFetchAt:  f.LastFetchAt,
 			LastFetchRel: lastFetchRelText(f.LastFetchAt),
 		})
