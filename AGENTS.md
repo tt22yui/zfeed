@@ -14,6 +14,7 @@ Docker 一条命令跑起来，**只服务一个人**，不做 AI、不做多用
 | --- | --- |
 | 了解范围、功能验收、数据模型、接口、部署形态 | [`PLAN.md`](PLAN.md) |
 | 决定要不要加某个功能 | `PLAN.md` §1「明确不做」 |
+| 发布 / 发版 / 定版 / 升版本号 | [`ai/skills/release.md`](ai/skills/release.md) |
 
 ## 铁律
 
@@ -32,3 +33,7 @@ Docker 一条命令跑起来，**只服务一个人**，不做 AI、不做多用
    `sha1(title + url)` 兜底。
 8. **每步都能跑**：按 `PLAN.md` §8 顺序推进，每完成一步都要能 `docker run` 起来验证，
    不允许「全部写完再联调」。
+9. **发布 = 定版，不是打包/上传/推送**：先过隐私检查与 `go test`，再按 patch 定版本、打
+   annotated tag `vX.Y.Z`。本项目**没有版本文件**，版本真源就是 tag，不要去建
+   `VERSION` / `package.json`。用户没说「推送」就不推；推 tag 会触发发版流水线。
+   详见 `ai/skills/release.md`。
