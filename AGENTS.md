@@ -33,7 +33,7 @@ Docker 一条命令跑起来，**只服务一个人**，不做 AI、不做多用
    `sha1(title + url)` 兜底。
 8. **每步都能跑**：按 `PLAN.md` §8 顺序推进，每完成一步都要能 `docker run` 起来验证，
    不允许「全部写完再联调」。
-9. **发布 = 定版，不是打包/上传/推送**：先过隐私检查与 `go test`，再按 patch 定版本、打
-   annotated tag `vX.Y.Z`。本项目**没有版本文件**，版本真源就是 tag，不要去建
-   `VERSION` / `package.json`。用户没说「推送」就不推；推 tag 会触发发版流水线。
-   详见 `ai/skills/release.md`。
+9. **发布 = 定版，不是打包/上传/推送**：版本真源是仓库根的 `VERSION` 文件（形如 `0.1.0`，
+   不带 `v`）；定版 = 改 `VERSION` → 单独提交 → 打 annotated tag `vX.Y.Z`。tag 与 `VERSION`
+   必须一致，`release.yml` 会校验，不一致直接失败。先过隐私检查与 `go test`。
+   用户没说「推送」就不推；推 tag 会触发发版流水线。详见 `ai/skills/release.md`。

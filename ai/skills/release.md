@@ -1,12 +1,12 @@
 ---
 name: release
-description: "zfeed 的发布流程（定版）：先过隐私与构建自检，按 patch 定版本，打 annotated tag vX.Y.Z，默认不推送。本仓库没有版本文件，版本真源就是 git tag；推 tag 会触发发版流水线。触发场景：发布 / 发版 / 出个版本 / release / 升版本号 / bump 版本 / 定版。"
+description: "zfeed 的发布流程（定版）：先过隐私与构建自检，按 patch 改 VERSION，打 annotated tag vX.Y.Z，默认不推送。版本真源是仓库根的 VERSION 文件，tag 必须与它一致；推 tag 会触发发版流水线。触发场景：发布 / 发版 / 出个版本 / release / 升版本号 / bump 版本 / 定版。"
 ---
 
 # zfeed · 发布（定版）
 
 把「当前 HEAD 已经是要发的东西」变成「一个新 tag」。**只做这一件事**：
-不构建、不打包、不上传、不推送、不改任何文件。
+除了 `VERSION` 这一个文件，不构建、不打包、不上传、不推送、不改任何文件。
 
 构建与投递在 `.github/workflows/release.yml`：tag 被推到远端后自动构建双架构镜像、
 推 GHCR、导 `docker load` 用的 tar.gz、挂 Release。所以**本地打 tag 是安全的，
@@ -14,18 +14,22 @@ description: "zfeed 的发布流程（定版）：先过隐私与构建自检，
 
 ---
 
-## 本仓库没有版本文件（别去找 `package.json`）
+## 本仓库的版本真源：`VERSION` 文件
 
-| 位置 | 现状 |
+| 位置 | 角色 |
 | --- | --- |
-| `go.mod` | 只有 module 路径 `github.com/tt22yui/zfeed`，无版本号 |
-| `main.go:27` | `var version = "dev"`，由 `-ldflags "-X main.version="` 注入 |
-| `Dockerfile:9` | `ARG VERSION=dev`，由 CI 传 `--build-arg VERSION=<tag 去 v>` |
-| 本地 `go build` | 得到的二进制版本就是 `dev`，没有任何文件需要改 |
+| `VERSION`（仓库根） | **唯一真源**，内容形如 `0.1.0`，不带 `v`、无多余字符 |
+| `main.go` | `//go:embed VERSION` 作为兜底；`-ldflags "-X main.version="` 优先 |
+| `Dockerfile` | `ARG VERSION=dev` + `LABEL org.opencontainers.image.version`（tar 包靠它带版本） |
+| git tag `vX.Y.Z` | 只负责触发流水线；`release.yml` 断言去掉 `v` 后与 `VERSION` 相等 |
+| 设置页页脚 | `竹简 zfeed · <version>`，来源是同一个值 |
 
-**版本真源 = git tag `vX.Y.Z`。** 因此定版没有「改版本号」这一步。
-谁要是在仓库里新建 `VERSION`、`package.json` 之类，就是制造第二套真源，
-它会和 CI 里那条 `-X main.version=${tag}` 打架 —— 不要做。
+两条推论：
+
+1. **改版本号只改 `VERSION` 一个文件。** 二进制、镜像 label、设置页页脚都从它派生，
+   没有第二处要同步。
+2. **tag 与 `VERSION` 不一致时流水线会红**，这不是 bug 是闸门 —— 它挡的是
+   「tag 说 v0.2.0、产物里却是 0.1.0」这种事后无法凭 tag 判断的静默错版。
 
 ---
 
@@ -39,9 +43,11 @@ description: "zfeed 的发布流程（定版）：先过隐私与构建自检，
 5. **默认只打 tag，不推送**。用户没说「推送 / push」就停在这里，把命令写进报告。
    说了才推，且**分支与 tag 都要推**（只推 tag 会让远端 tag 指向分支上不存在的提交）。
 6. **发版前必须过隐私检查**（见下节）。出现基线之外的敏感内容 → 停下报告，不提交不推。
-7. 不改文件、不补 CHANGELOG。Release 正文由 CI 的 `generate-notes` 生成。
+7. 除 `VERSION` 外不改任何文件、不补 CHANGELOG（Release 正文由 `generate-notes` 生成）。
 8. **流水线只接受 `vMAJOR.MINOR.PATCH`**。`v1.2.3-rc1` 会被 `release.yml` 的校验直接拒绝
    并让 workflow 变红 —— 现在不支持预发布 tag，别打。
+9. **只 `git add VERSION`**，严禁 `git add -A` —— 定版提交必须只含版本号那一个文件的改动，
+   混进别的改动就再也没法从提交里看出「这一版到底改了什么」。
 
 ---
 
@@ -71,7 +77,16 @@ git describe --tags --abbrev=0 2>/dev/null || echo "（还没有 tag）"
 
 ### 2 · 改版本号
 
-**本项目跳过。** 没有文件可改，改任何文件都是错的（见上表）。
+只改 `VERSION` 一个文件，内容是不带 `v` 的三段式版本号：
+
+```bash
+printf '%s\n' '0.2.2' > VERSION
+git diff -- VERSION            # 自检：只有一行变化
+git add VERSION                # 只加这一个文件，不用 -A
+git commit -m "chore(release): v0.2.2"
+```
+
+写完立刻 `cat VERSION` 看一眼，确认没有误加 `v` 前缀或空行。
 
 ### 2.5 · 构建自检
 
@@ -95,7 +110,7 @@ git tag --points-at HEAD          # 自检：tag 确实落在 HEAD 上
 
 短文，按这个顺序：
 
-- 版本：`v0.2.1 → v0.2.2`（本项目无版本文件，tag 即真源，未改动任何文件）
+- 版本：`v0.2.1 → v0.2.2`（`VERSION` 已改为 `0.2.2` 并单独提交 `<sha>`）
 - tag：`v0.2.2`（annotated，指向 `<sha> <subject>`）
 - 本次纳入的提交：`git log --oneline <上一个 tag>..HEAD` 的清单
 - 未推送状态 + 下一步命令（**只写不执行**）：
@@ -160,7 +175,7 @@ git grep -n -I -i -E "(secret|password|passwd|api[_-]?key|access[_-]?key|private
 ## 边界
 
 - 不构建、不打包、不上传、不推送（用户明说才算）。
-- 不新增或修改版本文件；不改 `release.yml` 的触发与标签规则。
+- 除 `VERSION` 外不新增或修改任何版本文件；不改 `release.yml` 的触发与标签规则。
 - 不为了让版本「看起来正式」而新建 CHANGELOG。
 - 不 `git add -A`、不 `--amend` 已推送的提交、不 `--force`。
 
@@ -169,5 +184,6 @@ git grep -n -I -i -E "(secret|password|passwd|api[_-]?key|access[_-]?key|private
 ## 为什么放在这个路径
 
 零配置的触发按 `ai/skills/<名字>.md` 找仓库技能；放进子目录（`ai/skills/release/SKILL.md`）
-就找不到，会退回通用兜底 —— 兜底读不到本仓库「没有版本文件、真源是 tag、推 tag 会发版」
-这三条关键差异，只会照着 `package.json` 空找。**别再挪回子目录。**
+就找不到，会退回通用兜底 —— 兜底读不到本仓库三条关键差异：真源是 `VERSION` 文件、
+tag 必须与它一致、推 tag 才会真正发版，只会照着 `package.json` 空找。
+**别再挪回子目录。**

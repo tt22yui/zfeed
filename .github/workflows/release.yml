@@ -77,6 +77,29 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      # 版本真源是仓库根的 VERSION 文件。tag 与它不一致时直接拒绝构建 ——
+      # 否则会出现「tag 说 v0.2.0、二进制和镜像里却是 0.1.0」的静默错版，
+      # 而且发出去的产物事后无法凭 tag 判断到底装的是哪一版代码。
+      - name: 校验 tag 与 VERSION 文件一致
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ ! -f VERSION ]; then
+            echo "::error::仓库根缺少 VERSION 文件，版本真源不存在，拒绝构建"
+            exit 1
+          fi
+          file_version="$(tr -d ' \t\r\n' < VERSION)"
+          if ! printf '%s' "$file_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION 内容 [$file_version] 必须形如 MAJOR.MINOR.PATCH（不带 v）"
+            exit 1
+          fi
+          if [ "$file_version" != "$VERSION" ]; then
+            echo "::error::tag 是 v$VERSION，但 VERSION 文件写的是 $file_version。改 VERSION 提交后重打 tag 再发。"
+            exit 1
+          fi
+          echo "VERSION 与 tag 一致：$file_version"
+
       # Dockerfile 用的是 `FROM --platform=$BUILDPLATFORM` + Go 交叉编译，
       # 严格说不装 QEMU 也能出 arm64 产物；这里装上是给未来可能引入的
       # RUN 阶段（比如在镜像里跑 apt）留余地。
@@ -197,6 +220,16 @@ jobs:
             exit 1
           fi
           echo "版本号注入正确：$got"
+
+          # 二进制里的版本对了，还要确认镜像元数据带版本 —— 两者来源不同
+          # （一个是 -ldflags，一个是 Dockerfile LABEL），漏一个产物就查不到版本。
+          label_version="$(docker image inspect "$IMAGE:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')"
+          if [ "$label_version" != "$VERSION" ]; then
+            echo "::error::镜像 LABEL org.opencontainers.image.version 是 [$label_version]，期望 [$VERSION]"
+            docker rm -f zfeed-gate >/dev/null 2>&1 || true
+            exit 1
+          fi
+          echo "镜像 LABEL 版本正确：$label_version"
 
           docker rm -f zfeed-gate >/dev/null 2>&1 || true
 

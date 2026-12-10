@@ -28,6 +28,22 @@ jobs:
       - name: 取代码
         uses: actions/checkout@v4
 
+      # 版本真源是仓库根的 VERSION 文件，格式错了会在打 tag 时才发现，
+      # 那时候 tag 已经存在、删除重打的代价比在这里红一次高得多。
+      - name: 校验 VERSION 文件格式
+        run: |
+          set -euo pipefail
+          if [ ! -f VERSION ]; then
+            echo "::error::缺少 VERSION 文件（版本真源）"
+            exit 1
+          fi
+          v="$(tr -d ' \t\r\n' < VERSION)"
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION 内容 [$v] 必须形如 MAJOR.MINOR.PATCH（不带 v）"
+            exit 1
+          fi
+          echo "VERSION: $v"
+
       - name: 装 Go（版本以 go.mod 的 go 指令为准）
         uses: actions/setup-go@v5
         with:

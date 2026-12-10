@@ -25,6 +25,17 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # ---- 运行阶段 ----
 FROM gcr.io/distroless/static-debian12:nonroot
 
+# VERSION 由 CI 用 --build-arg 传入，值与仓库根的 VERSION 文件一致（release.yml 会先校验）。
+# 这里必须再写一份 LABEL：走 build-push-action 推镜像时 metadata-action 会补 label，
+# 但「按架构导出 docker load 用 tar」的那次构建是直接调 buildx、不经过 metadata-action，
+# 不写在这里的话 tar 包 load 进来后 `docker inspect` 查不到版本。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="zfeed" \
+      org.opencontainers.image.description="竹简 · 极简、单容器、自托管 RSS 阅读器" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/tt22yui/zfeed" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 COPY --from=build /out/zfeed /zfeed
 
 # 唯一需要持久化的路径

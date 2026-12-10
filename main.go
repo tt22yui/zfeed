@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,8 +25,20 @@ import (
 	"github.com/tt22yui/zfeed/internal/store"
 )
 
+//go:embed VERSION
+var versionFallback string
+
 // version 由构建时通过 -ldflags "-X main.version=..." 注入。
-var version = "dev"
+//
+// 没有注入时（本地直接 go build / go run）回退到仓库根的 VERSION 文件 ——
+// 这样任何本地产物也能报出真实版本，而不是一个查不到出处的 "dev"。
+var version string
+
+func init() {
+	if strings.TrimSpace(version) == "" {
+		version = strings.TrimSpace(versionFallback)
+	}
+}
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "探测本机 /healthz 后退出（供容器 HEALTHCHECK 使用）")
