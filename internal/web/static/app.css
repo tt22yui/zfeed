@@ -797,14 +797,18 @@ dialog::backdrop {
 
 /* 「选择文件」按钮本身复用 .btn.btn-outline（透明 input 上的 label），
    所以这一节只剩文件名那一行：它占掉原来输入框撑开的宽度，过长就省略号截断，
-   否则一个 200 字符的路径会把「导入」按钮挤到下一行去。 */
+   否则一个 200 字符的路径会把「导入」按钮挤到下一行去。
+
+   字色用 --ink-2 而不是 --ink-3：这一行是「选完文件名要看清」的地方，
+   --ink-3 在浅色主题下只有 3.26:1，达不到 AA 的 4.5:1；--ink-2 浅色 7.13:1、
+   深色 8.01:1。旁边的 .feeds-unit 之类是老基线，不跟着改。 */
 .opml-file-name {
   flex: 1 1 240px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 12.5px;
 }
 
