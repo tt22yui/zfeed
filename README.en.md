@@ -23,8 +23,13 @@ glance whether this fits.
 - Per feed you can rename it and set its own refresh interval and cache limit, all edited inline
   in the feed table on the settings page
 - Deleting a feed deletes its articles along with it
-- The source list in the sidebar shows the favicon and the unread count
+- The source list in the sidebar shows the favicon and the unread count. Right-clicking a feed
+  offers "mark all as read" (on mobile use the check button at the end of the row)
 - Last fetch time and the most recent error live in the feed table on the settings page
+- OPML import / export: standard OPML 2.0 with groups kept as nested outlines; import only
+  adds, duplicate URLs are skipped. Import does not fetch synchronously — new feeds are left
+  to the scheduler, which picks them up within a minute. One file may be up to 5MB and hold
+  at most 2000 feeds
 
 **Scheduled fetching**
 
@@ -40,18 +45,23 @@ glance whether this fits.
 - Wide screens (≥900px) get three columns — navigation and feeds / article list / article.
   Narrow screens (<900px) get two panes: list and article
 - Sorted by publish time, newest first, unread in bold
-- The list uses cursor-based "load more", not page numbers
+- The list uses cursor-based "load more", not page numbers. Right-clicking the list refreshes it
+  in place (first page only, active filter untouched)
 - Articles that have a thumbnail show a preview on the right of the list row (fixed 84px wide,
   16:9), also loaded through the built-in proxy
 - Images are loaded through a built-in proxy, which sidesteps hotlink protection
-- Full-text extraction: one button per article pulls the body, sanitizes it, and caches it;
-  on failure the original summary is kept
+- No-image mode: one checkbox in the reading panel of settings hides article images and list
+  thumbnails; hidden images are not downloaded
+- Full-text extraction: opening an article fetches and caches its body automatically (can be
+  turned off in settings); on failure the original summary is kept and the button stays available
+  for a manual retry
 
 **Read state**
 
+- Read on open: opening an article marks it read, with no toggle. The row stays in the list until
+  the next refresh, so it does not vanish under the cursor
 - Mark a single article read or unread
-- Scroll-to-read: an article is marked read only after scrolling past 70% and dwelling for
-  2 seconds. It can be turned off
+- "Mark all read" per feed or per group, from the check buttons at the end of each sidebar row
 - Unread counts update live
 
 **Stars and retention**
@@ -60,6 +70,9 @@ glance whether this fits.
 - Starred articles are permanently exempt from cache trimming, so a busy feed cannot push them out
 - Per-feed cache limit is 500 articles by default and can be set from 50 to 5000. Trimming runs
   after each fetch (starred exempt, unread not exempt)
+- Manual purge: the storage panel in settings can "purge read" (stars kept) or "clear everything"
+  (stars included). Both ask for confirmation, cannot be undone, leave feeds and groups intact,
+  and reclaim database space afterwards
 
 **Appearance and access**
 
@@ -197,11 +210,6 @@ personal use.
 
 Not done yet:
 
-- Groups: creating, renaming and deleting single-level folders, plus filtering by group
-  (the `folders` table exists, but there is no endpoint or UI yet)
-- Bulk read state: "mark all read" per feed or per group (the marking endpoint is in place,
-  the UI has no entry point yet)
-- OPML import / export
 - A prominent indicator for feeds that keep failing (only a status column on the settings page today)
 - A `docker compose` file
 
