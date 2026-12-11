@@ -37,7 +37,8 @@ glance whether this fits.
 - Each feed refreshes on its own interval, 30 minutes by default, in three steps: 10 / 30 / 60 minutes
 - Global concurrency is capped so one slow feed cannot stall the others
 - Failures back off 5 minutes → 10 minutes → 30 minutes → 2 hours, never shorter than the
-  feed's own refresh interval, so a broken feed is not hammered
+  feed's own interval (10 minutes minimum, so the first two steps land on 10 minutes),
+  so a broken feed is not hammered
 - Conditional requests: `If-None-Match` / `If-Modified-Since` are sent, and a 304 skips parsing
   and storing entirely
 
