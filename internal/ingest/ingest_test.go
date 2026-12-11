@@ -128,3 +128,51 @@ func TestItemsFallbackGUIDIsStable(t *testing.T) {
 		t.Fatalf("兜底 guid 不稳定：%s vs %s", first[0].GUID, second[0].GUID)
 	}
 }
+
+// TestBodyHTMLInjectsLazyLoading 是「无图模式」的前置条件：
+// 正文图片没有 loading 属性，浏览器仍会下视口外的图；这里补上 lazy 才算真正省流量。
+func TestBodyHTMLInjectsLazyLoading(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+		bad  []string
+	}{
+		{
+			name: "没有 loading 时补上",
+			raw:  `<p>x</p><img src="https://example.com/a.png">`,
+			want: `loading="lazy"`,
+		},
+		{
+			name: "大写标签也要补（源站常写成 <IMG>）",
+			raw:  `<IMG SRC="https://example.com/a.png">`,
+			want: `loading="lazy"`,
+		},
+		{
+			name: "自闭合写法属性要插在 /> 之前",
+			raw:  `<img src="https://example.com/a.png" />`,
+			want: `loading="lazy"`,
+			bad:  []string{`/ loading=`},
+		},
+		{
+			name: "已有 loading 不重复注入",
+			raw:  `<img src="https://example.com/a.png" loading="eager">`,
+			want: `loading="eager"`,
+			bad:  []string{`loading="lazy"`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BodyHTML("https://example.com/", tc.raw, "https://example.com/p/1")
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("期望含 %q，实际：%s", tc.want, got)
+			}
+			for _, bad := range tc.bad {
+				if strings.Contains(got, bad) {
+					t.Fatalf("不该出现 %q，实际：%s", bad, got)
+				}
+			}
+		})
+	}
+}

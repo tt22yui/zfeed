@@ -40,6 +40,15 @@ func buildPolicy() *bluemonday.Policy {
 	p.AllowAttrs("srcset").OnElements("img")
 	p.AllowAttrs("alt", "title", "width", "height").OnElements("img")
 
+	// loading 只放行懒加载语义的两个值：
+	// ingest 会给正文图片补 loading="lazy"（配合「无图模式」让视口外的图不下载），
+	// 这个属性必须能穿过白名单，否则注入完就被这里剥掉了。
+	// 用 Matching 限制取值而不是整段允许：属性值同样是可以被滥用的位置
+	// （历史上有站点用畸形属性绕过过滤），能收窄就收窄。
+	p.AllowAttrs("loading").
+		Matching(regexp.MustCompile(`(?i)^(lazy|eager)$`)).
+		OnElements("img")
+
 	// 链接：href 由 URL 策略把关，title 是提示文案。
 	p.AllowAttrs("href").OnElements("a")
 	p.AllowAttrs("title").OnElements("a")

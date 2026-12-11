@@ -57,6 +57,12 @@ var (
 	firstImgRe  = regexp.MustCompile(`(?is)<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 )
 
+// loadingAttrRe 判断标签里是否已经有 loading 属性。
+//
+// 大小写不敏感是必须的：源站完全可能写出 `LOADING=Lazy` 或者 `Loading = "eager"`，
+// 只匹配小写会让注入逻辑再补一份重复属性（浏览器取第一个，但 HTML 就脏了）。
+var loadingAttrRe = regexp.MustCompile(`(?is)\sloading\s*=`)
+
 // Items 把解析后的 feed 转成待入库的行。now 用作缺失时间时的兜底。
 func Items(f *gofeed.Feed, feedURL string, now time.Time) []store.Entry {
 	if f == nil {
@@ -242,7 +248,7 @@ func bodyHTML(base, raw, pageURL string) string {
 // 用正则只替换属性值，不重排标签，最大程度保留原始结构。
 func rewriteHTML(base, html, pageURL string) string {
 	out := imgTagRe.ReplaceAllStringFunc(html, func(tag string) string {
-		return rewriteAttrs(tag, func(attr, value string) string {
+		rewritten := rewriteAttrs(tag, func(attr, value string) string {
 			switch attr {
 			case "src":
 				if abs := absolutize(base, value); abs != "" && isWebURL(abs) {
@@ -253,6 +259,7 @@ func rewriteHTML(base, html, pageURL string) string {
 			}
 			return ""
 		})
+		return ensureLazyLoading(rewritten)
 	})
 
 	return anchorTagRe.ReplaceAllStringFunc(out, func(tag string) string {
@@ -271,6 +278,31 @@ func rewriteHTML(base, html, pageURL string) string {
 			return ""
 		})
 	})
+}
+
+// ensureLazyLoading 给没有 loading 属性的 <img> 补上 loading="lazy"。
+//
+// 为什么必须在这里做（而不是只靠 CSS 隐藏）：设置页的「无图模式」用
+// `display: none` 藏掉图片，但**带了 src 的图片浏览器仍可能去下载**。
+// 加上 lazy 之后，视口外（含被 display:none 移出渲染树的）图片不会立刻请求，
+// 这是把「无图」从「看不见」推进到「基本不下载」的关键一步。
+//
+// 不覆盖源站自己的选择：已经有 loading（lazy 或 eager）就原样返回。
+func ensureLazyLoading(tag string) string {
+	if loadingAttrRe.MatchString(tag) {
+		return tag
+	}
+
+	trimmed := strings.TrimRight(tag, " \t\r\n")
+	// 自闭合写法 <img ... />：属性要插在 "/>" 之前，否则会拼出
+	// `<img ... / loading="lazy">` 这种半残结构。
+	if strings.HasSuffix(trimmed, "/>") {
+		return trimmed[:len(trimmed)-2] + ` loading="lazy"/>`
+	}
+	if strings.HasSuffix(trimmed, ">") {
+		return trimmed[:len(trimmed)-1] + ` loading="lazy">`
+	}
+	return tag
 }
 
 // rewriteAttrs 对标签内的 URL 属性逐条替换。transform 返回空串表示不改。

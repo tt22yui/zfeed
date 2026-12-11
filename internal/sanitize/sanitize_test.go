@@ -98,6 +98,24 @@ func TestHTMLHardensAnchors(t *testing.T) {
 	}
 }
 
+// TestHTMLLoadingAttr 是「无图模式」的防线：ingest 注入的 loading="lazy"
+// 必须能穿过白名单，否则 CSS 藏图之后图片照样会被下载。
+// 同时确认非法取值被剥掉——属性值也是可被滥用的位置。
+func TestHTMLLoadingAttr(t *testing.T) {
+	kept := HTML(`<img src="/api/proxy?url=x" loading="lazy">`)
+	if !strings.Contains(kept, `loading="lazy"`) {
+		t.Fatalf("loading=\"lazy\" 应被保留，实际：%s", kept)
+	}
+
+	stripped := HTML(`<img src="/api/proxy?url=x" loading="evil">`)
+	if strings.Contains(strings.ToLower(stripped), "loading") {
+		t.Fatalf("loading=\"evil\" 应被剥掉，实际：%s", stripped)
+	}
+	if !strings.Contains(stripped, "<img") {
+		t.Fatalf("只该剥属性，不该连图片一起丢：%s", stripped)
+	}
+}
+
 // TestPlainText 确认标题里的零散标签与实体会被清成纯文本。
 func TestPlainText(t *testing.T) {
 	if got := PlainText(" <b>标题</b> &amp; 副题 "); got != "标题 & 副题" {
