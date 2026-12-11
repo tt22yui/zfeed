@@ -37,3 +37,19 @@ Docker 一条命令跑起来，**只服务一个人**，不做 AI、不做多用
    不带 `v`）；定版 = 改 `VERSION` → 单独提交 → 打 annotated tag `vX.Y.Z`。tag 与 `VERSION`
    必须一致，`release.yml` 会校验，不一致直接失败。先过隐私检查与 `go test`。
    用户没说「推送」就不推；推 tag 会触发发版流水线。详见 `ai/skills/release.md`。
+
+## 改数据库结构前必读
+
+迁移代码在 `internal/store/schema.go`，一个版本一条，按 `PRAGMA user_version` 顺序执行。
+
+**`DROP TABLE feeds` 会删掉用户所有文章。** `entries.feed_id` 上带着 `ON DELETE CASCADE`，
+外键一旦真的开着，删父表就顺手把 entries 清空 —— 而这是不可恢复的。所以：
+
+- `PRAGMA foreign_keys = OFF` 必须放在**事务之外**（`migration.before`）。放在 `BEGIN` 之后
+  会被 SQLite **静默忽略**：不报错、不生效，看起来一切正常，直到数据没了；
+- SQLite 3.25+ 的 `ALTER TABLE ... RENAME` 会重写其它表里的引用并校验整份 schema，
+  删表后改名必须临时打开 `PRAGMA legacy_alter_table = ON`，否则报
+  「error in table entries after rename」；
+- 事务提交后必须把两个开关都恢复（`foreign_keys = ON`），否则后续所有删除都会留下孤儿行；
+- 新增迁移时补一条测试：造老版本库 → `Open` → 断言版本号、表/列形状、**行数一条不少**、
+  `PRAGMA foreign_key_check` 为空。`TestMigrateV2DropsFoldersAndSnapsMaxEntries` 是范本。

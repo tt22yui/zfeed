@@ -24,12 +24,13 @@ glance whether this fits.
   in the feed table on the settings page
 - Deleting a feed deletes its articles along with it
 - The source list in the sidebar shows the favicon and the unread count. Right-clicking a feed
-  offers "mark all as read" (on mobile use the check button at the end of the row)
-- Last fetch time and the most recent error live in the feed table on the settings page
-- OPML import / export: standard OPML 2.0 with groups kept as nested outlines; import only
-  adds, duplicate URLs are skipped. Import does not fetch synchronously — new feeds are left
-  to the scheduler, which picks them up within a minute. One file may be up to 5MB and hold
-  at most 2000 feeds
+  offers "mark all as read"
+- The most recent error lives in the status column of the feed table on the settings page
+  (hover for the reason)
+- OPML import / export: standard OPML 2.0; import only adds, duplicate URLs are skipped, and
+  nested outlines in the file are flattened into plain feeds. Import does not fetch
+  synchronously — new feeds are left to the scheduler, which picks them up within a minute.
+  One file may be up to 5MB and hold at most 2000 feeds
 
 **Scheduled fetching**
 
@@ -61,25 +62,39 @@ glance whether this fits.
 - Read on open: opening an article marks it read, with no toggle. The row stays in the list until
   the next refresh, so it does not vanish under the cursor
 - Mark a single article read or unread
-- "Mark all read" per feed or per group, from the check buttons at the end of each sidebar row
+- "Mark all read" per feed, from the right-click menu on a feed in the sidebar (touch devices have
+  no right-click, so there is no such entry there)
 - Unread counts update live
 
 **Stars and retention**
 
 - Star individual articles and browse them in a dedicated view
 - Starred articles are permanently exempt from cache trimming, so a busy feed cannot push them out
-- Per-feed cache limit is 500 articles by default and can be set from 50 to 5000. Trimming runs
-  after each fetch (starred exempt, unread not exempt)
+- The per-feed cache limit has four steps only — 20 / 50 / 100 / 200 articles, 50 by default.
+  Trimming runs after each fetch (starred exempt, unread not exempt)
 - Manual purge: the storage panel in settings can "purge read" (stars kept) or "clear everything"
-  (stars included). Both ask for confirmation, cannot be undone, leave feeds and groups intact,
+  (stars included). Both ask for confirmation, cannot be undone, leave feeds intact,
   and reclaim database space afterwards
+
+**Keyword filtering**
+
+- The settings page holds one global keyword list; add tags one at a time, remove a single one
+  with ×, and the whole list is submitted at once on save
+- If the title or the body matches any keyword, the article is dropped **before** it is stored —
+  it never takes cache space and never shows up in the list
+- ASCII is compared case-insensitively (`Spam` matches `spam`); CJK matches literally
+- Only new articles are blocked: changing the rules never makes already-stored articles vanish.
+  To clear history use "purge read" / "clear everything"
+- One keyword may be up to 64 characters, at most 200 keywords; going over is a clear error
+  rather than a silent truncation
 
 **Appearance and access**
 
 - Light / dark / follow-system themes, follow-system by default
 - A favicon is fetched once when the feed is created and stored locally. Only png / ico / jpeg /
   webp / gif are accepted; SVG is explicitly rejected
-- An optional access token, enabled only when set
+- No login, no token, no access gate at all — open a browser and it works, which also means
+  anyone on the same Wi-Fi can read it
 
 ## Quick start
 
@@ -132,7 +147,6 @@ Everything is read from environment variables; there is no config file.
 | --- | --- | --- |
 | `ZFEED_PORT` | `9080` | Listening port |
 | `ZFEED_DATA_DIR` | `/data` | The only directory that needs to persist |
-| `ZFEED_ACCESS_TOKEN` | empty (disabled) | When set, a token is required: append `?token=…` to the URL on first visit, then a cookie keeps you signed in. `/healthz` is exempt |
 | `ZFEED_LOG_LEVEL` | `info` | One of `debug` / `warn` / `error` |
 
 ## Data and backup
@@ -176,11 +190,16 @@ re-owned too.
 
 ## Security note
 
-There is **no authentication** by default — anyone who can reach the port can read and write
-everything. It belongs on a LAN or an internal network.
+There is **no authentication** — anyone who can reach the port can read and write everything.
+It belongs on a LAN or an internal network.
 
-To expose it to an untrusted network, put a reverse proxy in front for TLS and access control,
-and set `ZFEED_ACCESS_TOKEN`.
+There is no access token, no login page and no cookie allow-list here — that is a deliberate
+product decision ("stay lightweight"), not an unfinished feature. The only defence left is the
+CSRF middleware, which stops *some other site you are browsing* from issuing delete-feed or
+mark-read requests on your behalf; it does not stop someone on the same Wi-Fi from simply
+opening the page.
+
+To expose it to an untrusted network, put a reverse proxy in front for TLS and access control.
 
 ### Kubernetes
 
