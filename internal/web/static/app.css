@@ -795,14 +795,25 @@ dialog::backdrop {
   margin-top: 12px;
 }
 
-/* 原生 file 输入框只做尺寸约束：不同浏览器的按钮长相无法统一，
-   与其自绘一套「选择文件」控件，不如让它保持原生（可点区域也够大）。 */
-.opml-file {
+/* 「选择文件」按钮本身复用 .btn.btn-outline（透明 input 上的 label），
+   所以这一节只剩文件名那一行：它占掉原来输入框撑开的宽度，过长就省略号截断，
+   否则一个 200 字符的路径会把「导入」按钮挤到下一行去。 */
+.opml-file-name {
   flex: 1 1 240px;
   min-width: 0;
-  border-color: var(--rule);
-  background: var(--bg-field);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
   font-size: 12.5px;
+}
+
+/* 文件 input 被 visually-hidden 藏成了 1px，它自己的焦点环看不见。
+   焦点跑到 label 上才看得见 —— 键盘用户 Tab 到「选择文件」时有明确落点。
+   用相邻兄弟选择器（input 紧挨着 label）而不是 :has()，兼容性更好。 */
+.opml-row .visually-hidden:focus-visible + .btn {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* ---------- 设置页：外观 ---------- */
@@ -1513,7 +1524,11 @@ dialog::backdrop {
   gap: 3px;
 }
 
-.feeds-input-num {
+/* 间隔列是「下拉 + 分钟」的组合，下拉要窄、数字要右对齐（与它取代的数字输入框
+   同一副长相）。必须显式给宽度：.feeds-input 是 width:100%，而父级 .feeds-num
+   是 inline-flex，百分比宽度在这种容器里会退化成「收缩到内容」，
+   不同浏览器算出来的宽度不一致。 */
+.feeds-num .feeds-select {
   width: 62px;
   text-align: right;
   font-variant-numeric: tabular-nums;

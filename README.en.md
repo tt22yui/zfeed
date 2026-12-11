@@ -34,7 +34,7 @@ glance whether this fits.
 
 **Scheduled fetching**
 
-- Each feed refreshes on its own interval, 30 minutes by default, 5 minutes minimum
+- Each feed refreshes on its own interval, 30 minutes by default, in three steps: 10 / 30 / 60 minutes
 - Global concurrency is capped so one slow feed cannot stall the others
 - Failures back off 5 minutes → 10 minutes → 30 minutes → 2 hours, never shorter than the
   feed's own refresh interval, so a broken feed is not hammered

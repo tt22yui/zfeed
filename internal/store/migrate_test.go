@@ -9,12 +9,16 @@ import (
 	"testing"
 )
 
-// TestMigrateV2DropsFoldersAndSnapsMaxEntries 是 v1 → v2 迁移的常驻回归。
+// TestMigrateV2DropsFoldersAndSnapsMaxEntries 是 v1 → 最新版本迁移的常驻回归。
 //
 // 这条用例在上一轮是手工验证的（起一个老库、跑二进制、肉眼比对），
 // 手工验证的问题是下次改动时没人会再跑一遍 —— 而 v2 恰好是全项目最危险的一次
 // 迁移：它要 DROP TABLE feeds，而 entries.feed_id 上带着 ON DELETE CASCADE。
 // 外键开关的处理错一步，用户所有文章会在升级瞬间消失，且不可恢复。
+//
+// 名字里还留着 V2，但 Open 总是把库升到最新版本（现在是 v3），所以这条用例
+// 实际覆盖的是 v1 → v2 → v3 的整条链路：v2 的删表与 max_entries 吸附，
+// 以及 v3 的 interval_min 吸附都在这里一次验完。
 //
 // 所以这里把老库的构造过程也写成代码（走 migrations[0] 的语句，不是手抄一份 DDL），
 // 让「v1 形状变了」这件事在编译/执行期就暴露出来。
@@ -50,35 +54,35 @@ func TestMigrateV2DropsFoldersAndSnapsMaxEntries(t *testing.T) {
 		t.Fatal("v2 迁移后 feeds 不该再有 folder_id 列")
 	}
 
-	// 4) max_entries 按四档吸附：500→200、60→50、20→20、3000→200（id 顺序）。
-	wantMax := map[int64]int{1: 200, 2: 50, 3: 20, 4: 200}
-	rows, err := st.db.QueryContext(ctx, `SELECT id, max_entries FROM feeds ORDER BY id`)
-	if err != nil {
-		t.Fatalf("查询 feeds 失败: %v", err)
+	// 4) max_entries 按四档吸附：500→200、60→50、20→20、3000→200、
+	//    140→100、40→50（id 顺序）。
+	wantMax := map[int64]int{1: 200, 2: 50, 3: 20, 4: 200, 5: 100, 6: 50}
+	gotMax := readFeedInts(t, st, "max_entries")
+	if len(gotMax) != len(wantMax) {
+		t.Fatalf("应有 %d 个源，实际 %d 个（迁移把行弄丢了）", len(wantMax), len(gotMax))
 	}
-	defer func() { _ = rows.Close() }()
-
-	seen := 0
-	for rows.Next() {
-		var id int64
-		var maxEntries int
-		if err := rows.Scan(&id, &maxEntries); err != nil {
-			t.Fatalf("扫描 feeds 失败: %v", err)
-		}
-		want, ok := wantMax[id]
+	for id, want := range wantMax {
+		got, ok := gotMax[id]
 		if !ok {
-			t.Fatalf("出现了预期之外的源 id=%d", id)
+			t.Fatalf("迁移后找不到源 id=%d", id)
 		}
-		if maxEntries != want {
-			t.Fatalf("源 %d 的 max_entries 应吸附为 %d，实际 %d", id, want, maxEntries)
+		if got != want {
+			t.Fatalf("源 %d 的 max_entries 应吸附为 %d，实际 %d", id, want, got)
 		}
-		seen++
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("遍历 feeds 失败: %v", err)
-	}
-	if seen != len(wantMax) {
-		t.Fatalf("应有 %d 个源，实际 %d 个（迁移把行弄丢了）", len(wantMax), seen)
+
+	// 4b) interval_min 按 v3 的三档吸附：5→10、15→10、30→30、45→30、
+	//     60→60、1440→60（与 NormalizeInterval 的中位线 20/45 逐字对应）。
+	wantInterval := map[int64]int{1: 10, 2: 10, 3: 30, 4: 30, 5: 60, 6: 60}
+	gotInterval := readFeedInts(t, st, "interval_min")
+	for id, want := range wantInterval {
+		got, ok := gotInterval[id]
+		if !ok {
+			t.Fatalf("迁移后找不到源 id=%d", id)
+		}
+		if got != want {
+			t.Fatalf("源 %d 的 interval_min 应吸附为 %d，实际 %d", id, want, got)
+		}
 	}
 
 	// 5) 文章一条都不能少。
@@ -90,8 +94,8 @@ func TestMigrateV2DropsFoldersAndSnapsMaxEntries(t *testing.T) {
 	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&entries); err != nil {
 		t.Fatalf("统计 entries 失败: %v", err)
 	}
-	if entries != 8 {
-		t.Fatalf("迁移后应仍有 8 篇文章（每源 2 篇），实际 %d 篇 —— 级联删除被触发了", entries)
+	if entries != 12 {
+		t.Fatalf("迁移后应仍有 12 篇文章（每源 2 篇），实际 %d 篇 —— 级联删除被触发了", entries)
 	}
 
 	// 6) 外键完整性没被破坏。
@@ -136,8 +140,8 @@ func TestMigrateV2DropsFoldersAndSnapsMaxEntries(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&entries2); err != nil {
 		t.Fatalf("二次统计 entries 失败: %v", err)
 	}
-	if entries2 != 8 {
-		t.Fatalf("二次打开后文章数应仍是 8，实际 %d", entries2)
+	if entries2 != 12 {
+		t.Fatalf("二次打开后文章数应仍是 12，实际 %d", entries2)
 	}
 }
 
@@ -174,36 +178,43 @@ func buildV1Fixture(t *testing.T, path string) {
 		t.Fatalf("开启 fixture 事务失败: %v", err)
 	}
 
-	// 一个分组，四个源都挂在它下面（v2 要把这个字段删掉）。
+	// 一个分组，六个源都挂在它下面（v2 要把这个字段删掉）。
 	if _, err := tx.Exec(`INSERT INTO folders (id, name, position) VALUES (1, '技术', 0)`); err != nil {
 		_ = tx.Rollback()
 		_ = db.Close()
 		t.Fatalf("插入分组失败: %v", err)
 	}
 
-	// 四个源覆盖四种吸附结果：500→200、60→50、20→20、3000→200。
+	// 六个源覆盖两轮吸附：
+	//   max_entries：500→200、60→50、20→20、3000→200、140→100、40→50（v2）；
+	//   interval_min：5→10、15→10、30→30、45→30、60→60、1440→60（v3）。
+	// 6 与 45 这两个值正是「老范围里合法、新档位里不存在」的那类数据，
+	// 它们的存在是为了让「没吸附」这个 bug 一定被断言抓到，而不是碰巧通过。
 	feeds := []struct {
-		id       int64
-		url      string
-		title    string
-		folderID int64
-		maxEntry int
+		id          int64
+		url         string
+		title       string
+		folderID    int64
+		intervalMin int
+		maxEntry    int
 	}{
-		{id: 1, url: "https://a.example.com/feed", title: "A 源", folderID: 1, maxEntry: 500},
-		{id: 2, url: "https://b.example.com/feed", title: "B 源", folderID: 1, maxEntry: 60},
-		{id: 3, url: "https://c.example.com/feed", title: "C 源", folderID: 1, maxEntry: 20},
-		{id: 4, url: "https://d.example.com/feed", title: "D 源", folderID: 1, maxEntry: 3000},
+		{id: 1, url: "https://a.example.com/feed", title: "A 源", folderID: 1, intervalMin: 5, maxEntry: 500},
+		{id: 2, url: "https://b.example.com/feed", title: "B 源", folderID: 1, intervalMin: 15, maxEntry: 60},
+		{id: 3, url: "https://c.example.com/feed", title: "C 源", folderID: 1, intervalMin: 30, maxEntry: 20},
+		{id: 4, url: "https://d.example.com/feed", title: "D 源", folderID: 1, intervalMin: 45, maxEntry: 3000},
+		{id: 5, url: "https://e.example.com/feed", title: "E 源", folderID: 1, intervalMin: 60, maxEntry: 140},
+		{id: 6, url: "https://f.example.com/feed", title: "F 源", folderID: 1, intervalMin: 1440, maxEntry: 40},
 	}
 	for _, f := range feeds {
 		if _, err := tx.Exec(`
 			INSERT INTO feeds (id, url, site_url, title, folder_id, interval_min, max_entries)
-			VALUES (?, ?, '', ?, ?, 30, ?)`,
-			f.id, f.url, f.title, f.folderID, f.maxEntry); err != nil {
+			VALUES (?, ?, '', ?, ?, ?, ?)`,
+			f.id, f.url, f.title, f.folderID, f.intervalMin, f.maxEntry); err != nil {
 			_ = tx.Rollback()
 			_ = db.Close()
 			t.Fatalf("插入源 %d 失败: %v", f.id, err)
 		}
-		// 每源 2 篇文章：迁移后必须是 8 篇，少一篇就说明 CASCADE 生效了。
+		// 每源 2 篇文章：迁移后必须是 12 篇，少一篇就说明 CASCADE 生效了。
 		for i := 0; i < 2; i++ {
 			guid := fmt.Sprintf("%s-g%d", f.title, i)
 			if _, err := tx.Exec(`
@@ -268,4 +279,169 @@ func columnExists(t *testing.T, st *Store, table, column string) bool {
 		t.Fatalf("遍历 %s 的列信息失败: %v", table, err)
 	}
 	return false
+}
+
+// TestMigrateV3SnapsIntervalFromV2 单独走一遍 v2 → v3。
+//
+// 上面那条用例从 v1 直接升到最新版本，v3 的 UPDATE 与 v2 的换表混在一起跑；
+// 这条用例把库先停在 v2（fixture 只有 v1 的语句，v2 单独重放），
+// 于是能单独钉住两件事：
+//  1. v2 不碰 interval_min —— 升级到 v2 之后老值必须原样还在；
+//  2. v3 只做吸附 —— 一条 UPDATE 之后 interval_min 落到三档，
+//     而 v2 已经吸附好的 max_entries 与文章数一个字都不变。
+//
+// 「v3 只做 UPDATE」这个性质本身就是回归点：如果哪天有人把 v3 也改成
+// 重建表，这里对「max_entries 不变」与「文章数不变」的断言会立刻失败。
+func TestMigrateV3SnapsIntervalFromV2(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v2.db")
+
+	buildV1Fixture(t, path)
+	// v1 库上重放 v2（含 before/after 那对 PRAGMA 开关），把库停在 v2。
+	applyMigrationToFixture(t, path, migrations[1])
+
+	// ① 先确认 fixture 真的停在 v2，且 v2 没动 interval_min。
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("打开 v2 库失败: %v", err)
+	}
+	var version int
+	if err := raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("读 v2 的 user_version 失败: %v", err)
+	}
+	if version != migrations[1].version {
+		t.Fatalf("fixture 应停在 v%d，实际 v%d", migrations[1].version, version)
+	}
+	wantBeforeV3 := map[int64]int{1: 5, 2: 15, 3: 30, 4: 45, 5: 60, 6: 1440}
+	if got := readFeedIntsFrom(t, raw, "interval_min"); !intsEqual(got, wantBeforeV3) {
+		t.Fatalf("v2 不该改 interval_min，期望 %v，实际 %v", wantBeforeV3, got)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("关闭 v2 连接失败: %v", err)
+	}
+
+	// ② 再交给 Open 跑 v3。
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("v2 库升到 v3 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if err := st.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("读 user_version 失败: %v", err)
+	}
+	if want := len(migrations); version != want {
+		t.Fatalf("迁移后 user_version 应为 %d，实际 %d", want, version)
+	}
+
+	wantInterval := map[int64]int{1: 10, 2: 10, 3: 30, 4: 30, 5: 60, 6: 60}
+	if got := readFeedInts(t, st, "interval_min"); !intsEqual(got, wantInterval) {
+		t.Fatalf("v3 后 interval_min 应为 %v，实际 %v", wantInterval, got)
+	}
+
+	// ③ v2 的成果不能被 v3 抹掉。
+	wantMax := map[int64]int{1: 200, 2: 50, 3: 20, 4: 200, 5: 100, 6: 50}
+	if got := readFeedInts(t, st, "max_entries"); !intsEqual(got, wantMax) {
+		t.Fatalf("v3 不该改动 max_entries，期望 %v，实际 %v", wantMax, got)
+	}
+
+	var entries int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&entries); err != nil {
+		t.Fatalf("统计 entries 失败: %v", err)
+	}
+	if entries != 12 {
+		t.Fatalf("v3 不该丢文章，应仍有 12 篇，实际 %d 篇", entries)
+	}
+}
+
+// applyMigrationToFixture 在裸连接上重放一次迁移，含 before / after 那对
+// 必须在事务外执行的 PRAGMA 开关。
+//
+// 为什么不直接用 store.Open 升到 v2：Open 总会一路升到最新版本，而这里需要
+// 「停在 v2」这个中间态。顺序与 applyMigration 严格一致（开关 → 事务 → 恢复），
+// 否则 fixture 会造出一个真实升级过程根本不会出现的库。
+func applyMigrationToFixture(t *testing.T, path string, m migration) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("打开 fixture 库失败: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	for _, pragma := range m.before {
+		if _, err := db.Exec(pragma); err != nil {
+			t.Fatalf("fixture 前置开关 %q 失败: %v", pragma, err)
+		}
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("开启 fixture 迁移事务失败: %v", err)
+	}
+	for i, stmt := range m.stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("fixture 重放 v%d 第 %d 条语句失败: %v", m.version, i+1, err)
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("fixture 写 user_version=%d 失败: %v", m.version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("提交 fixture 迁移 v%d 失败: %v", m.version, err)
+	}
+
+	for _, pragma := range m.after {
+		if _, err := db.Exec(pragma); err != nil {
+			t.Fatalf("fixture 恢复开关 %q 失败: %v", pragma, err)
+		}
+	}
+}
+
+// readFeedInts 读出 feeds 表某个整数列，键是 id。column 只在测试内部传入常量。
+func readFeedInts(t *testing.T, st *Store, column string) map[int64]int {
+	t.Helper()
+	return readFeedIntsFrom(t, st.db, column)
+}
+
+// readFeedIntsFrom 同上，但接一个裸 *sql.DB（用于「还没被 Open 接管的 fixture」）。
+func readFeedIntsFrom(t *testing.T, db *sql.DB, column string) map[int64]int {
+	t.Helper()
+
+	rows, err := db.Query(`SELECT id, ` + column + ` FROM feeds ORDER BY id`)
+	if err != nil {
+		t.Fatalf("查询 feeds.%s 失败: %v", column, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]int)
+	for rows.Next() {
+		var (
+			id  int64
+			val int
+		)
+		if err := rows.Scan(&id, &val); err != nil {
+			t.Fatalf("扫描 feeds.%s 失败: %v", column, err)
+		}
+		out[id] = val
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历 feeds.%s 失败: %v", column, err)
+	}
+	return out
+}
+
+// intsEqual 比较两个 id → 整数 的映射（map 不能直接比）。
+func intsEqual(a, b map[int64]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range b {
+		if got, ok := a[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }

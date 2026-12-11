@@ -75,7 +75,7 @@
 | --- | --- | --- |
 | 1 | 添加订阅源 | 粘贴站点首页 URL，能自动发现 feed 地址（HTML 中 `link rel=alternate`，页面里没有该 link 时按 `a[href]` 与 `/feed`、`/rss.xml` 等常见路径探测，每个候选都要真抓一次并按内容验证；`a[href]` 先按 `<base>` / 页面目录绝对化，`href="feed"` 这类相对写法也认，路径含 `/comments/` 的评论 feed 跳过）；粘贴 feed 直链也能识别；重复添加给出明确提示；**添加成功后立即抓一次** |
 | 2 | 源管理 | 改标题、改缓存上限、删除（连带删文章）；源列表显示 favicon 与未读数 |
-| 4 | 定时抓取 | 每源独立刷新间隔（默认 30 分钟，最小 5 分钟）；全局并发上限；失败按指数退避（5m→10m→30m→2h 封顶）；单源连续失败 10 次标记异常并在 UI 显示 |
+| 4 | 定时抓取 | 每源独立刷新间隔（默认 30 分钟，三档 10/30/60）；全局并发上限；失败按指数退避（5m→10m→30m→2h 封顶）；单源连续失败 10 次标记异常并在 UI 显示 |
 | 5 | 条件请求 | 带 `If-None-Match` / `If-Modified-Since`；返回 304 时不解析、不入库 |
 | 6 | 文章列表 | 按发布时间倒序；未读加粗；显示来源、时间、可选缩略图（16:9）；游标式「加载更多」（不做页码）；列表项由服务端渲染成 HTML 片段 |
 | 7 | 阅读 | 三栏下右侧渲染清洗后的 HTML；移动端为「列表 → 详情」两屏；图片经代理加载；**无图模式（浏览器偏好，可关）**：正文图片与列表缩略图都不显示，且隐藏的图片不发起请求。<br>**「不下载」= `display:none` + ingest 注入的 `loading="lazy"` 两条叠加**：只删其中一条就退化成「藏了但仍下载」；改 `internal/ingest` 的 `rewriteHTML` 或 `internal/sanitize` 的 `loading` 白名单时必须回头看一眼这里 |
@@ -151,7 +151,7 @@
 | url | TEXT NOT NULL UNIQUE | feed 地址（规范化后） |
 | site_url | TEXT | 站点首页 |
 | title | TEXT NOT NULL | 显示名（可手改） |
-| interval_min | INTEGER NOT NULL DEFAULT 30 | 独立刷新间隔 |
+| interval_min | INTEGER NOT NULL DEFAULT 30 | 独立刷新间隔，三档 10/30/60（`store.NormalizeInterval` 吸附） |
 | **max_entries** | **INTEGER NOT NULL DEFAULT 50** | **缓存上限（不含星标）。只有 20/50/100/200 四档，单源硬顶 200** |
 | etag | TEXT | 条件请求 |
 | last_modified | TEXT | 条件请求 |
@@ -206,10 +206,11 @@
 
 ### 迁移
 
-用 `PRAGMA user_version` 做一个极简迁移器（数组 + 版本号，十几行），**现在是 2**。
+用 `PRAGMA user_version` 做一个极简迁移器（数组 + 版本号，十几行），**现在是 3**。
 
 - v1 = 初始形状（含 `folders` 表与 `feeds.folder_id`，`max_entries` 默认 500）
 - v2 = 删分组 + 上限收成四档：建 `feeds_new` → 搬数据（`max_entries` 按 35/75/150 三条中位线吸附到 20/50/100/200）→ `DROP TABLE feeds` → 改名 → 重建索引 → `DROP TABLE folders`
+- v3 = 间隔收成三档：一条 `UPDATE feeds SET interval_min = CASE …` 把老值按 20/45 两条中位线吸附到 10/30/60，不重建表、不动 `entries`（`CASE` 的分界与 `store.NormalizeInterval` 逐字对应）
 
 v2 有两个必须记住的细节，改它之前先读 `internal/store/schema.go` 里 `migration.before` 的注释：
 `DROP TABLE feeds` 会让 `entries.feed_id` 上的 `ON DELETE CASCADE` 把用户所有文章删光，
@@ -238,6 +239,13 @@ v2 有两个必须记住的细节，改它之前先读 `internal/store/schema.go
 > 第 5 步必须排在第 6 步之前、且排在保留窗口过滤之前：命中关键字的条目连
 > 「写进库再删」都不该走到，否则 `inserted` 会把它算进去，前端据此弹「新增 N 篇」
 > 而列表里一篇都没有 —— 与 §5.6 第四条要避免的是同一类用户可见失真。
+
+**间隔只有三档：10 / 30 / 60 分钟**（默认 30）。任何写入路径（建源、改源、OPML 导入）
+都会先过 `store.NormalizeInterval` 吸附到最近的档位：分界取相邻两档的中位线向下取整，
+即 `<=20→10`、`<=45→30`、`其余→60`，非正数（含未填的零值）回落到默认档 30。
+档位化的理由与上限相同：「5–1440 随便填」只是一个让人反复试「填多少合适」的数字框，
+三档把它变成一次点击。**迁移 v3 里那段 `CASE` 与 `NormalizeInterval` 必须逐字对应**，
+否则老库升级后的值与用户下一次保存得到的值会不一样。
 
 **并发**：全局 worker 池（默认 4），按域名信号量限速（同域最多 1 并发），避免被站点封。
 
@@ -363,7 +371,7 @@ WHERE feed_id = ?1 AND is_starred = 0
 
 **订阅源**
 - `POST /api/feeds` — body 传 URL，服务端自动发现 feed，成功后立即抓一次
-- `PATCH /api/feeds/:id` — 改标题 / 间隔 / `max_entries`（`max_entries` 会被吸附到四档之一）
+- `PATCH /api/feeds/:id` — 改标题 / 间隔 / `max_entries`（两者都会被吸附到合法档位）
 - `DELETE /api/feeds/:id`
 - `POST /api/feeds/:id/refresh` — 立即刷新单源
 - `POST /api/refresh` — 刷新全部（异步）

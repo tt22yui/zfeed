@@ -116,8 +116,12 @@ func TestSettingsPageListsFeeds(t *testing.T) {
 		`data-feed-id="` + itoa(second.ID) + `"`,
 		// 表格的六列都在（分组、未读、上次抓取三列已随功能一起删掉）。
 		"标题", "地址", "间隔", "上限", "状态", "操作",
-		// 间隔仍是数字输入框，带上下界；前端校验依赖它们。
-		`min="5" max="1440"`,
+		// 间隔也改成了三档 select：这里钉住「只有 10/30/60 三个 option」，
+		// 多一档或少一档都要在这里暴露（后端 NormalizeInterval 只认这三档）。
+		`<select class="feeds-input feeds-select" id="feed-interval-` + itoa(first.ID) + `" data-field="intervalMin">`,
+		`<option value="10"`,
+		`<option value="30"`,
+		`<option value="60"`,
 		// 上限改成了四档 select：这里钉住「只有 20/50/100/200 四个 option」，
 		// 多一档或少一档都要在这里暴露（后端 NormalizeMaxEntries 只认这四档）。
 		`<select class="feeds-input feeds-select" id="feed-max-` + itoa(first.ID) + `" data-field="maxEntries">`,
@@ -131,19 +135,100 @@ func TestSettingsPageListsFeeds(t *testing.T) {
 		}
 	}
 
-	// 已删的列与旧数字输入框的边界不许复活。
+	// 已删的列与旧的数字输入框不许复活。
+	//
+	// `type="number"` 这条现在是「整张表里一个数字输入框都没有」的通行断言：
+	// 间隔与上限都是档位下拉，任何一列退回自由输入都会在这里失败。
 	for _, gone := range []string{
-		"上次抓取", ">未读<", `min="50" max="5000"`, `data-field="maxEntries" type="number"`,
+		"上次抓取", ">未读<", `type="number"`, `min="50" max="5000"`, `min="5" max="1440"`,
 	} {
 		if strings.Contains(html, gone) {
-			t.Fatalf("页面里不该再出现 %q（分组/未读/上次抓取三列与旧上限输入框已删）", gone)
+			t.Fatalf("页面里不该再出现 %q（分组/未读/上次抓取三列与旧数字输入框已删）", gone)
 		}
 	}
 
-	// 每个源的上限 select 必须恰好 4 个 option。
-	if got := strings.Count(html, `<option value=`); got != 4*2 {
-		t.Fatalf("两个源应共有 8 个上限 option（每源 4 档），实际 %d 个", got)
+	// 每个源的上限 select 必须恰好 4 个 option、间隔 select 恰好 3 个。
+	// 两个源合计 2*(3+4)=14 个 option。
+	if got := strings.Count(html, `<option value=`); got != (3+4)*2 {
+		t.Fatalf("两个源应共有 14 个 option（每源 3 档间隔 + 4 档上限），实际 %d 个", got)
 	}
+}
+
+// TestSettingsPageOPMLFileButton 钉住「选择文件」那一行的结构。
+//
+// 原生 file input 的按钮外观在不同浏览器/系统上完全无法统一，所以它被打扮成
+// .btn 描边按钮（label）+ 一行文件名。这里守三件事，任何一件退回去都是真实缺陷：
+//  1. input 必须用 visually-hidden，**不能** display:none —— 后者会让它退出
+//     可聚焦树，Tab 停不上去、键盘 Enter 按不下去、读屏也读不到；
+//  2. label 必须带 for 指向那个 input，否则点了没反应；
+//  3. 文件名用 span 承载并在 JS 里用 textContent 填 —— 文件名来自用户磁盘，
+//     可以包含任何字符，拼进 innerHTML 就是注入点。
+func TestSettingsPageOPMLFileButton(t *testing.T) {
+	srv, _ := newSettingsTestServer(t)
+
+	code, html := getSettings(t, srv)
+	if code != http.StatusOK {
+		t.Fatalf("/settings 应 200，实际 %d", code)
+	}
+
+	for _, want := range []string{
+		`class="visually-hidden" id="opml-file"`,
+		`type="file"`,
+		`accept=".opml,.xml,text/xml,application/xml"`,
+		`<label class="btn btn-outline" for="opml-file">选择文件</label>`,
+		`<span class="opml-file-name" id="opml-file-name">未选择文件</span>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("OPML 一行里应出现 %q", want)
+		}
+	}
+
+	// 旧的裸 file input（带 .feeds-input 皮肤）与它那个同名 label 都不许复活：
+	// 两个 label 指向同一个 input 会让「选择文件」出现两次。
+	for _, gone := range []string{`feeds-input opml-file`, `选择 OPML 文件`} {
+		if strings.Contains(html, gone) {
+			t.Fatalf("页面里不该再出现 %q", gone)
+		}
+	}
+
+	// CSS：旧的原生输入框规则必须删掉，新规则要能截断长文件名。
+	css := getStaticFile(t, srv, "/static/app.css")
+	if strings.Contains(css, ".opml-file {") {
+		t.Fatal("app.css 里不该再有 .opml-file 这条规则（原生输入框已换成 .btn 按钮）")
+	}
+	for _, want := range []string{".opml-file-name {", "text-overflow: ellipsis"} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("app.css 里应出现 %q", want)
+		}
+	}
+
+	// JS：文件名必须用 textContent 写入。
+	js := getStaticFile(t, srv, "/static/settings.js")
+	for _, want := range []string{
+		`getElementById("opml-file-name")`,
+		`opmlFileName.textContent`,
+		`未选择文件`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("settings.js 里应出现 %q", want)
+		}
+	}
+	if strings.Contains(js, "opmlFileName.innerHTML") {
+		t.Fatal("文件名必须用 textContent 写入，innerHTML 会把文件名当 HTML 解析")
+	}
+}
+
+// getStaticFile 取一个 /static/* 的响应体（CSS / JS 也走同一条 embed + FileServer 链路，
+// 所以断言的是「浏览器真正拿到的那份字节」）。
+func getStaticFile(t *testing.T, srv *Server, path string) string {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s 应 200，实际 %d", path, rec.Code)
+	}
+	return rec.Body.String()
 }
 
 // TestSettingsPageHidesInternalFields 是防泄漏门禁：ETag / LastModified

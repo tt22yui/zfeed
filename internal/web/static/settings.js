@@ -2,7 +2,7 @@
 //
 // 只做下面这些事：
 // 1. 改标题（PATCH title）
-// 2. 改抓取间隔（PATCH intervalMin）
+// 2. 改抓取间隔（PATCH intervalMin，三档下拉，选完即提交）
 // 3. 改缓存上限（PATCH maxEntries，四档下拉，选完即提交）
 // 4. 删源（DELETE，先过原生 dialog 确认）
 // 5. 关键字过滤（POST /api/settings/keywords，每次提交全量数组）
@@ -36,12 +36,9 @@
 (function () {
   "use strict";
 
-  // 与 internal/store/feeds.go 的 ClampInterval 一致。
-  // 后端会夹取上限，前端只是提前拦掉明显越界的输入，别在这里另定一套范围。
-  // 缓存上限不需要常量：它是四档下拉（<select>），只能在给定 option 里选，
-  // 不存在「填了个 37」这种越界值要拦。
-  var INTERVAL_MIN = 5;
-  var INTERVAL_MAX = 1440;
+  // 抓取间隔与缓存上限都是档位下拉（<select>），只能在给定 option 里选，
+  // 不存在「填了个 37」这种越界值要拦，所以前端不再持有间隔的范围常量
+  // —— 权威档位在 internal/store/feeds.go 的 NormalizeInterval / NormalizeMaxEntries。
 
   // 关键字的两条上限，与 internal/store/settings.go 的
   // MaxKeywordRunes / MaxKeywordCount 一致。前端先拦一道只是省一次注定被拒的往返，
@@ -139,9 +136,13 @@
 
   /* ---------- 数字 ---------- */
 
-  // 严格读整数：空串、小数、"12abc" 一律算非法。
-  function readInt(input) {
-    var raw = String(input.value || "").trim();
+  // 严格读整数：空串、小数、非数字一律算非法。
+  //
+  // 值来自 <select> 而不是手填的文本框，理论上只会是 option 里的整数；
+  // 仍然校验一遍是因为 select.value 在「没有选中项」时是空串，
+  // 而提交一个 NaN 给后端只会换回一个 400，不如退回当前档位不发请求。
+  function readSelectInt(select) {
+    var raw = String(select.value || "").trim();
     if (raw === "") return NaN;
     var n = Number(raw);
     if (!isFinite(n) || Math.floor(n) !== n) return NaN;
@@ -327,45 +328,37 @@
     });
   }
 
-  // 抓取间隔：keydown 回车 = blur，change 随后由 blur 触发，只提交一次。
-  function commitInterval(input) {
-    var row = rowOf(input);
-    if (!row) return;
-
-    var next = readInt(input);
-
-    if (isNaN(next) || next < INTERVAL_MIN || next > INTERVAL_MAX) {
-      input.value = input.defaultValue;
-      toast("间隔需在 " + INTERVAL_MIN + "–" + INTERVAL_MAX + " 分钟之间");
-      return;
-    }
-    if (next === Number(input.defaultValue)) {
-      input.value = input.defaultValue;
-      return;
-    }
-
-    patchFeed(row, { intervalMin: next }, function () {
-      input.value = input.defaultValue;
-    });
-  }
-
-  // 缓存上限：四档下拉，change 即提交。
+  // 档位下拉（抓取间隔 / 缓存上限）：change 即提交。
+  //
+  // 一个函数服务两个字段，字段名取自 select 自己的 data-field —— 模板里那个属性
+  // 已经写明这一列改的是 intervalMin 还是 maxEntries，前端再抄一份字段名只会
+  // 多出一处「模板改了名、JS 没跟着改」的机会。
   //
   // 不需要「值没变就不发请求」的判断 —— change 只在用户真的换了一档时触发，
   // 程序性的 setSelectValue 不会派发事件。
-  // 也不需要在本地校验范围：option 只有 20/50/100/200，选不出别的值。
-  function commitMaxEntries(select) {
+  // 也不需要在本地校验范围：option 里只有合法档位，选不出别的值。
+  //
+  // 提交后的真值以后端响应为准：后端同样会把值吸附到合法档位（例如老库里的
+  // 45 分钟），applyFeed 用响应里的 feed 回写这一行，select 的选中项与
+  // selected 属性因此重新对齐。
+  function commitNumberSelect(select) {
     var row = rowOf(select);
     if (!row) return;
 
-    var next = Number(select.value);
-    if (!isFinite(next) || next <= 0 || Math.floor(next) !== next) {
+    var field = select.getAttribute("data-field");
+    if (!field) return;
+
+    var next = readSelectInt(select);
+    if (isNaN(next) || next <= 0) {
       // 读歪了就退回服务端确认过的那一档，不提交。
       setSelectValue(select, selectBaseline(select));
       return;
     }
 
-    patchFeed(row, { maxEntries: next }, function () {
+    var payload = {};
+    payload[field] = next;
+
+    patchFeed(row, payload, function () {
       setSelectValue(select, selectBaseline(select));
     });
   }
@@ -444,23 +437,11 @@
     });
   }
 
-  // 抓取间隔输入框：change 提交（回车先 blur，再由 blur 触发 change）。
-  function bindInterval(input) {
-    input.addEventListener("change", function () {
-      commitInterval(input);
-    });
-    input.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        input.blur();
-      }
-    });
-  }
-
-  // 缓存上限下拉：change 即提交。没有「保存」按钮，与这一页其它就地编辑一致。
-  function bindMaxEntries(select) {
+  // 档位下拉（抓取间隔 / 缓存上限）：change 即提交。
+  // 没有「保存」按钮，与这一页其它就地编辑一致。
+  function bindNumberSelect(select) {
     select.addEventListener("change", function () {
-      commitMaxEntries(select);
+      commitNumberSelect(select);
     });
   }
 
@@ -481,16 +462,16 @@
       if (node.getAttribute("data-action") === "delete") askDelete(row);
     });
 
-    // 就地编辑的文本/数字输入框。逐行绑定是有意的：这些控件是服务端直出的，
+    // 就地编辑的标题输入框。逐行绑定是有意的：这些控件是服务端直出的，
     // 行本身不会被前端重建（只有整页重载会），所以不需要委托。
-    var inputs = tbody.querySelectorAll("input[data-field]");
-    for (var i = 0; i < inputs.length; i++) {
-      if (inputs[i].getAttribute("data-field") === "title") bindTitle(inputs[i]);
-      else bindInterval(inputs[i]);
-    }
+    //
+    // 间隔与上限已经不是输入框了（都是档位下拉），所以这里只剩 title 一种。
+    var inputs = tbody.querySelectorAll('input[data-field="title"]');
+    for (var i = 0; i < inputs.length; i++) bindTitle(inputs[i]);
 
-    var selects = tbody.querySelectorAll('select[data-field="maxEntries"]');
-    for (var j = 0; j < selects.length; j++) bindMaxEntries(selects[j]);
+    // 两个档位下拉用同一个绑定函数，靠 data-field 区分提交的字段。
+    var selects = tbody.querySelectorAll("select[data-field]");
+    for (var j = 0; j < selects.length; j++) bindNumberSelect(selects[j]);
   }
 
   if (dialog) {
@@ -788,7 +769,24 @@
   var OPML_MAX_BYTES = 5 * 1024 * 1024;
 
   var opmlFile = document.getElementById("opml-file");
+  var opmlFileName = document.getElementById("opml-file-name");
   var opmlButton = document.querySelector('[data-action="import-opml"]');
+
+  // 「选择文件」是 label + 一个 visually-hidden 的 file input（见模板注释），
+  // 原生控件的按钮外观被彻底藏掉了，所以「选了哪个文件」必须靠这一行文字说清楚：
+  // 否则用户点完「选择文件」看不到任何反馈，会以为没选上。
+  //
+  // 用 textContent 而不是 innerHTML：文件名来自用户磁盘，可以包含任何字符，
+  // 拼进 HTML 就是一个注入点（CSP 挡不住标签被当成结构渲染）。
+  // 过长的文件名由 CSS（.opml-file-name）省略号截断，这里不截 —— 截断逻辑
+  // 放在样式里才能跟着容器宽度自适应。
+  function renderOPMLFileName() {
+    if (!opmlFileName) return;
+    var picked = !!(opmlFile && opmlFile.files && opmlFile.files.length);
+    opmlFileName.textContent = picked ? opmlFile.files[0].name : "未选择文件";
+  }
+
+  if (opmlFile) opmlFile.addEventListener("change", renderOPMLFileName);
 
   function importOPML() {
     if (!opmlFile || !opmlFile.files || !opmlFile.files.length) {

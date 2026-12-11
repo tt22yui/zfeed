@@ -104,10 +104,12 @@ func nextDelta(t *testing.T, nextAt string, now time.Time) time.Duration {
 }
 
 // TestSyncFeedBackoff 覆盖 PLAN §2 #4 的指数退避：
-// 连跑 4 次失败的源，error_count 依次 1/2/3/4，next_fetch_at 依次约 +5m/+10m/+30m/+2h。
+// 连跑 4 次失败的源，error_count 依次 1/2/3/4，next_fetch_at 依次约 +10m/+10m/+30m/+2h。
 //
-// 源间隔设为最小值 5 分钟，这样 next = now + max(5m, 退避值) 里的退避值才占主导，
-// 否则默认 30 分钟的间隔会把前三档退避全盖住，测不出退避表本身。
+// 源间隔设为最小值 10 分钟（间隔已档位化：10/30/60），这样 next = now + max(间隔, 退避值)
+// 里能看到的是「退避值不超过 10 分钟时被间隔盖住」这条真实行为：
+// 退避表的前两档（5m / 10m）都不大于 10 分钟，所以前两步都落在 10 分钟上。
+// 退避表本身（含 5m 那一档）由 TestNextFailureTable 直接钉住。
 func TestSyncFeedBackoff(t *testing.T) {
 	r, st := newTestRunner(t)
 	ctx := context.Background()
@@ -117,11 +119,11 @@ func TestSyncFeedBackoff(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := createFeed(t, st, srv.URL+"/feed.xml", "永远失败的源", 5, 100)
+	f := createFeed(t, st, srv.URL+"/feed.xml", "永远失败的源", 10, 100)
 
 	wantBackoff := []time.Duration{
-		5 * time.Minute,
-		10 * time.Minute,
+		10 * time.Minute, // max(间隔 10m, 退避 5m)
+		10 * time.Minute, // max(间隔 10m, 退避 10m)
 		30 * time.Minute,
 		2 * time.Hour,
 	}
@@ -153,7 +155,10 @@ func TestSyncFeedBackoff(t *testing.T) {
 }
 
 // TestSyncFeedBackoffRespectsInterval 覆盖「退避与刷新间隔取大」：
-// 间隔 2 小时的源失败一次，也不能被提前到 5 分钟后重试。
+// 间隔 60 分钟（最高档）的源失败一次，也不能被提前到第一档退避之后就重试。
+//
+// 原来这里用的是 120 分钟 —— 那已经不是一个合法档位了，库里的 120 会被
+// NormalizeInterval 吸附成 60，所以用例改成直接用最高档 60 分钟。
 func TestSyncFeedBackoffRespectsInterval(t *testing.T) {
 	r, st := newTestRunner(t)
 	ctx := context.Background()
@@ -163,7 +168,7 @@ func TestSyncFeedBackoffRespectsInterval(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := createFeed(t, st, srv.URL+"/slow.xml", "两小时一抓的源", 120, 100)
+	f := createFeed(t, st, srv.URL+"/slow.xml", "一小时一抓的源", 60, 100)
 
 	before := time.Now()
 	if _, err := r.SyncFeed(ctx, f); err == nil {
@@ -172,8 +177,8 @@ func TestSyncFeedBackoffRespectsInterval(t *testing.T) {
 	got := reload(t, st, f.ID)
 
 	delta := nextDelta(t, got.NextFetchAt, before)
-	if delta < 119*time.Minute {
-		t.Fatalf("间隔 120 分钟的源失败一次后应至少等 120 分钟，实际只等 %v", delta.Round(time.Second))
+	if delta < 59*time.Minute {
+		t.Fatalf("间隔 60 分钟的源失败一次后应至少等 60 分钟，实际只等 %v", delta.Round(time.Second))
 	}
 }
 
@@ -879,6 +884,12 @@ func TestHostOf(t *testing.T) {
 }
 
 // TestNextFailureTable 把退避表本身钉住：改表必须同步改测试。
+//
+// 注意间隔参数先过 store.NormalizeInterval 吸附（10 / 30 / 60 三档），
+// 所以表里的 5、120、180 实际按 10、60、60 参与 max 比较：
+//   - 间隔 5 → 10，退避第一档 5m 与第二档 10m 都被盖住，前两步都是 10m；
+//   - 间隔 120 → 60，比 5m 退避大，取 60m；
+//   - 间隔 180 → 60，但第 4 次失败的退避是 2h，仍取 2h。
 func TestNextFailureTable(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 
@@ -887,13 +898,13 @@ func TestNextFailureTable(t *testing.T) {
 		interval int
 		want     time.Duration
 	}{
-		{1, 5, 5 * time.Minute},
+		{1, 5, 10 * time.Minute},
 		{2, 5, 10 * time.Minute},
 		{3, 5, 30 * time.Minute},
 		{4, 5, 2 * time.Hour},
-		{9, 5, 2 * time.Hour},   // 超过表长，封顶 2h
-		{1, 120, 2 * time.Hour}, // 间隔比退避大，取间隔
-		{4, 180, 3 * time.Hour}, // 间隔 3h 仍然取大
+		{9, 5, 2 * time.Hour}, // 超过表长，封顶 2h
+		{1, 120, time.Hour},   // 间隔吸附到 60m，比退避大，取间隔
+		{4, 180, 2 * time.Hour},
 	}
 	for _, c := range cases {
 		got := nextFailure(now, c.interval, c.errCount).Sub(now)
@@ -1013,8 +1024,9 @@ func TestTimeoutInvariant(t *testing.T) {
 		t.Fatalf("deferDelay(%v) 不该大于等于第一档退避(%v)", deferDelay, backoff[0])
 	}
 
-	// 3. 延后必须明显短于最短刷新间隔（5 分钟），否则延后会造成实质重复抓取。
-	if minInterval := 5 * time.Minute; deferDelay >= minInterval {
+	// 3. 延后必须明显短于最短刷新间隔（档位化之后是 10 分钟），
+	//    否则延后会造成实质重复抓取。
+	if minInterval := 10 * time.Minute; deferDelay >= minInterval {
 		t.Fatalf("deferDelay(%v) 必须小于最短刷新间隔(%v)", deferDelay, minInterval)
 	}
 

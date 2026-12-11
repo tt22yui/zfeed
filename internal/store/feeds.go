@@ -9,10 +9,13 @@ import (
 )
 
 // 抓取参数的默认值与合法区间（PLAN §2 #4、#11）。
+//
+// Min/MaxIntervalMin 只是给调用方与文档看的边界，区间内的取值仍受档位约束：
+// 真正的合法值只有 intervalSteps 里那三档，任何写入都会过 NormalizeInterval。
 const (
 	DefaultIntervalMin = 30
-	MinIntervalMin     = 5
-	MaxIntervalMin     = 24 * 60
+	MinIntervalMin     = 10
+	MaxIntervalMin     = 60
 
 	// 缓存上限只开放四档（见 maxEntrySteps），默认取中间档。
 	//
@@ -22,6 +25,17 @@ const (
 	MinMaxEntries     = 20
 	MaxMaxEntries     = 200
 )
+
+// intervalSteps 是抓取间隔的全部合法取值，从小到大。
+//
+// 与 maxEntrySteps 是同一套思路：抓取间隔也只剩三档（10 / 30 / 60 分钟）。
+// 原来的 5–1440 自由输入，对一个人自用的阅读器来说既没有真实需求，也让人
+// 反复试「填多少合适」；三档把决定变成一次点击，同时让「太频繁抓别人的站」
+// 这种默认值不好看的选项根本不存在。
+//
+// 顺序有意义：NormalizeInterval 按相邻两档的中位线做吸附，
+// 改顺序会让吸附结果整体错位。
+var intervalSteps = []int{10, 30, 60}
 
 // maxEntrySteps 是缓存上限的全部合法取值，从小到大。
 //
@@ -246,18 +260,35 @@ func (s *Store) SaveFetchState(ctx context.Context, id int64, etag, lastModified
 	return nil
 }
 
-// ClampInterval 把刷新间隔夹到 [5, 1440] 分钟。
-func ClampInterval(v int) int {
+// NormalizeInterval 把任意整数吸附到最近的合法档位（10 / 30 / 60 分钟）。
+//
+// 吸附规则与 NormalizeMaxEntries 逐字同构：相邻两档的分界取
+// `低档 + 差值/2` 向下取整，即 <=20→10、<=45→30、其余→60。
+// 这与迁移 v3 里那条 CASE 表达式逐字一致 —— 老库升级时吸附一次、之后用户
+// 每次保存再吸附一次，两边算法不同就会让「迁移后的值」和「我刚点的档位」打架。
+//
+// 非正数（含未设置的零值）回落到默认档 30，而不是最小值 10：零值代表
+// 「没填」，不是「想要最频繁」。默认 30 也正好是中间档，是「不打扰上游站点」
+// 与「文章别太晚看到」之间的折中。
+func NormalizeInterval(v int) int {
 	if v <= 0 {
 		return DefaultIntervalMin
 	}
-	if v < MinIntervalMin {
-		return MinIntervalMin
+	for i := 0; i < len(intervalSteps)-1; i++ {
+		if v <= intervalSteps[i]+(intervalSteps[i+1]-intervalSteps[i])/2 {
+			return intervalSteps[i]
+		}
 	}
-	if v > MaxIntervalMin {
-		return MaxIntervalMin
-	}
-	return v
+	return intervalSteps[len(intervalSteps)-1]
+}
+
+// ClampInterval 保留旧名字，委托给 NormalizeInterval。
+//
+// 间隔已经档位化（10 / 30 / 60），但 internal/server 与 store 内部的调用点
+// 仍在用这个名字（建源、PATCH、同步调度算下次抓取时间）。改名只会制造一场
+// 无声的遗漏；改名收益为零，所以只改语义、不改名字。
+func ClampInterval(v int) int {
+	return NormalizeInterval(v)
 }
 
 // NormalizeMaxEntries 把任意整数吸附到最近的合法档位（20 / 50 / 100 / 200）。

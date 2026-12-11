@@ -152,6 +152,30 @@ var migrations = []migration{
 			`DROP TABLE IF EXISTS folders`,
 		},
 	},
+	{
+		// v3：把 interval_min 从「5–1440 连续取值」收成三档 10 / 30 / 60。
+		//
+		// 与 v2 收 max_entries 是同一件事的第二次：设置页上的数字输入框
+		// 换成三档下拉之后，库里的历史值必须先吸附一次，否则会出现
+		// 「库里是 45，页面下拉却显示 30」——下拉只能显示某一档，用户的旧设置
+		// 就成了看不见也改不掉的东西。
+		//
+		// 只需一条 UPDATE：不改列定义、不重建表，所以既不需要 before/after
+		// 的 PRAGMA 开关，也不会碰 entries（不存在 DROP，级联删除无从谈起）。
+		version: 3,
+		name:    "snap_interval_min",
+		stmts: []string{
+			// CASE 里的 20/45 必须与 store.NormalizeInterval 的中位线逐字对应
+			// （10 与 30 的中位线 20、30 与 60 的中位线 45，都是向下取整）。
+			// 改一处就要改另一处：迁移吸附一次、之后每次保存再吸附一次，
+			// 两边不一致会让「迁移后的值」和「用户刚点的档位」打架。
+			`UPDATE feeds SET interval_min = CASE
+				WHEN interval_min <= 20 THEN 10
+				WHEN interval_min <= 45 THEN 30
+				ELSE 60
+			END`,
+		},
+	},
 }
 
 // migrate 把库升到最新版本。每个版本一个事务，失败即回滚。

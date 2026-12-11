@@ -66,12 +66,17 @@
             </td>
             <td class="feeds-cell-num">
               <span class="feeds-num">
+                {{/* 间隔也只开放三档（后端 NormalizeInterval 会把任何值吸附到这三档）：
+                     三个 option 直接写死，选中项按 .IntervalMin 逐个比较。
+                     与下面「上限」列刻意保持同一种写法 —— 不用 {{range}} 遍历
+                     数字切片，是因为 range 出来的 `.` 会遮住外层 feed，
+                     取值就得靠 `$` 变量层层回指，比三行字更易错。 */}}
                 <label class="visually-hidden" for="feed-interval-{{.ID}}">抓取间隔（分钟）</label>
-                <input class="feeds-input feeds-input-num" id="feed-interval-{{.ID}}" type="number"
-                       inputmode="numeric" min="5" max="1440" step="1"
-                       value="{{.IntervalMin}}" data-field="intervalMin"
-                       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                       readonly data-no-autofill>
+                <select class="feeds-input feeds-select" id="feed-interval-{{.ID}}" data-field="intervalMin">
+                  <option value="10"{{if eq .IntervalMin 10}} selected{{end}}>10</option>
+                  <option value="30"{{if eq .IntervalMin 30}} selected{{end}}>30</option>
+                  <option value="60"{{if eq .IntervalMin 60}} selected{{end}}>60</option>
+                </select>
                 <span class="feeds-unit">分钟</span>
               </span>
             </td>
@@ -215,9 +220,18 @@
     <div class="opml-row">
       <a class="btn btn-outline" href="/api/opml" download>导出 OPML</a>
 
-      <label class="visually-hidden" for="opml-file">选择 OPML 文件</label>
-      <input class="feeds-input opml-file" id="opml-file" type="file"
+      {{/* 「选择文件」做成 .btn 描边按钮 + 文件名一行，不再用原生 file input 的外观：
+           原生控件在不同浏览器/系统上的按钮长相完全无法统一，改 CSS 也压不住。
+
+           input 必须用 visually-hidden 而不是 display:none —— 后者会把 input
+           从可聚焦树里摘掉：label 的 for 点击仍能开对话框，但 Tab 键停不到它，
+           键盘 Enter 也就按不下去，读屏软件同样读不出这个控件。
+           visually-hidden 只是把它缩成 1px 藏起来，语义与焦点都还在
+           （焦点环由 app.css 里 `:focus-visible + .btn` 那条规则搬到 label 上）。 */}}
+      <input class="visually-hidden" id="opml-file" type="file"
              accept=".opml,.xml,text/xml,application/xml">
+      <label class="btn btn-outline" for="opml-file">选择文件</label>
+      <span class="opml-file-name" id="opml-file-name">未选择文件</span>
       <button class="btn btn-primary" type="button" data-action="import-opml">导入</button>
     </div>
 
