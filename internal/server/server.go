@@ -145,15 +145,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/folders/{id}", s.handleDeleteFolder)
 	mux.HandleFunc("POST /api/folders/{id}/move", s.handleMoveFolder)
 
-	// 文章写接口（JSON）。mark-read 是字面量路径，Go 1.22 的路由里字面量
-	// 优先于 {id} 通配，两者不会互相吃掉。
+	// 文章写接口（JSON）。mark-read / purge 是字面量路径，Go 1.22 的路由里
+	// 字面量优先于 {id} 通配，两者不会互相吃掉；purge 只有一个路径段，
+	// 与 /{id}/fetch-content 那段也不冲突。
 	mux.HandleFunc("PATCH /api/entries/{id}", s.handlePatchEntry)
 	mux.HandleFunc("POST /api/entries/mark-read", s.handleMarkRead)
+	mux.HandleFunc("POST /api/entries/purge", s.handlePurgeEntries)
 	mux.HandleFunc("POST /api/entries/{id}/fetch-content", s.handleFetchContent)
 
 	// 其他
 	mux.HandleFunc("GET /api/proxy", s.handleProxy)
 	mux.HandleFunc("GET /api/icons/{feedId}", s.handleIcon)
+
+	// OPML 导入 / 导出（PLAN §2 #12、§6）。导出是 GET + 文件下载，
+	// 导入是 POST JSON（csrfGuard 生效），所以两者不需要额外的前缀分组。
+	mux.HandleFunc("GET /api/opml", s.handleExportOPML)
+	mux.HandleFunc("POST /api/opml", s.handleImportOPML)
 
 	return recoverer(s.log, requestLogger(s.log,
 		securityHeaders(tokenGate(s.cfg.AccessToken, csrfGuard(mux)))))

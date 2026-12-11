@@ -154,7 +154,7 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 		folderViews[i] = folderView{Folder: folder, Feeds: byFolder[folder.ID]}
 	}
 
-	return pageData{
+	data := pageData{
 		Title:          title,
 		View:           view,
 		Counts:         counts,
@@ -164,10 +164,55 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 		Feeds:          feeds,
 		Folders:        folderViews,
 		UngroupedFeeds: ungrouped,
-		EmptyTitle:     "还没有订阅源",
-		EmptyText:      "粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。",
 		Filter:         filter,
-	}, nil
+	}
+	// 空态文案在这里先算一次（view 由调用方给）。handleIndex 之后还会改 View
+	// （feed / folder），那里要再算一次，见 handleIndex 末尾。
+	data.applyEmptyCopy()
+	return data, nil
+}
+
+// applyEmptyCopy 按当前 View 与「库里有没有源」重算空态的一套文案。
+//
+// 成对赋值、只此一处：之前标题与副文案分散在三四个 if 里各改一半，
+// 才出现「标题说还没有文章、副文案却让人去粘贴站点首页」这种串味。
+func (d *pageData) applyEmptyCopy() {
+	d.EmptyTitle, d.EmptyText = emptyCopy(d.View, len(d.Feeds) > 0)
+}
+
+// emptyCopy 选空态文案：标题与副文案成对返回，不允许拼错。
+//
+// 为什么要按视图分：空列表有几种完全不同的成因 —— 库是空的、这个源还没抓到文章、
+// 这个分组里的源都没有文章、未读读完了、收藏还没开始。它们对应完全不同的下一步。
+// 以前所有视图都写死「还没有订阅源 / 粘贴站点首页」，于是「清空全部」之后左栏
+// 明明有一排源，中间栏却说「还没有订阅源」，把用户引向一个已经做完的动作。
+//
+// view 的取值就是 baseData 写进 pageData.View 的那几个字面量（与 handleIndex /
+// handleStarred 的调用一致）：all / unread / feed / folder / starred。
+// 其余值（设置页传的是 "settings"）落进默认分支即可 —— 那一页不渲染空态。
+//
+// hasFeeds 只影响默认分支：有源说明「没文章」是缺内容，无源说明还缺订阅。
+// 其余视图的文案与有没有源无关（星标为空只跟收藏有关，不该劝人去加源）。
+//
+// 副文案提到刷新时写「左栏顶部的刷新按钮」而不是「刷新全部」：那个按钮是纯图标
+// （sidebar.html 的 data-action="refresh-all"），界面上没有任何可见文字，
+// 「刷新全部」只存在于 title / aria-label。照着文案去找一个叫「刷新全部」的按钮，
+// 用户只会看到一个圆形箭头。
+func emptyCopy(view string, hasFeeds bool) (title, text string) {
+	switch view {
+	case "starred":
+		return "还没有星标文章", "在文章里点一下星标，之后就会出现在这里。"
+	case "unread":
+		return "没有未读文章", "全部读完了。新文章抓到后会出现在这里。"
+	case "feed":
+		return "这个订阅源还没有文章", "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。"
+	case "folder":
+		return "这个分组还没有文章", "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。"
+	}
+	if hasFeeds {
+		return "还没有文章", "点左栏顶部的刷新按钮抓一次，或换个视图看看。"
+	}
+	return "还没有订阅源", "粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。"
 }
 
 // loadStream 把一页文章塞进 pageData，并给最后一条挂上下一页游标。
@@ -239,10 +284,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if view == "unread" {
-		data.EmptyTitle = "没有未读文章"
-		data.EmptyText = "全部看完了。新文章会在下次抓取后出现在这里。"
-	}
 
 	// 左栏点某个源时按 feedId 过滤，标题换成源名。
 	if filter.FeedID > 0 {
@@ -254,8 +295,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		data.EmptyTitle = "这个源还没有文章"
-		data.EmptyText = "点「刷新全部」或等下一次抓取。"
 	}
 
 	// 左栏点分组时按 folderId 过滤，标题换成组名。
@@ -266,9 +305,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if filter.FolderID > 0 && filter.FeedID == 0 {
 		data.View = "folder"
 		data.Title = folderTitle(data.Folders, filter.FolderID)
-		data.EmptyTitle = "这个分组还没有文章"
-		data.EmptyText = "把订阅源放进分组，或者等下一次抓取。"
 	}
+
+	// View 定稿之后再算空态文案。baseData 里算的那一次是按入参 view=all 算的，
+	// 上面两个分支可能把它改成 feed / folder，早算会拿到「还没有文章」这种笼统说法。
+	data.applyEmptyCopy()
 
 	data, err = s.loadStream(r.Context(), data, filter.toStoreFilter(""))
 	if err != nil {
@@ -304,8 +345,7 @@ func (s *Server) handleStarred(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	data.EmptyTitle = "还没有星标文章"
-	data.EmptyText = "阅读时点星标，收藏会一直留在这里，也不会被缓存裁剪掉。"
+	// 空态文案由 baseData 的 applyEmptyCopy 按 view=starred 给好了，这里不再覆盖。
 
 	data, err = s.loadStream(r.Context(), data, filter.toStoreFilter(""))
 	if err != nil {
