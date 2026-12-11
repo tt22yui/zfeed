@@ -25,11 +25,16 @@ type DiscoverResult struct {
 //
 // 判定顺序（先信内容再信 header）：
 //  1. 直接能被 gofeed 解析成 feed → 该 URL 本身就是 feed
-//  2. 否则按 HTML 找 <link rel="alternate" type="rss|atom|json">
+//  2. 否则按 HTML 收集候选地址，逐个真发请求验证，第一个解析成功的胜出：
+//     <link rel="alternate"> → 页面里的 feed 形状链接 → 常见路径探测
 //  3. 都没有 → 返回中文可读错误
 //
+// 第 2 步从「只看 link」扩展成「验证候选」，是因为少数派这类站点的首页
+// 一个 <link rel=alternate> 都没有，feed 只存在于导航之外；只看 link 的
+// 结果就是用户粘上首页却被告知「没找到订阅链接」。
+//
 // 这里刻意不用 golang.org/x/net/html 之类的 HTML 解析器：只为取 <link>/<base>/
-// <title> 三个标签而新增一个直接依赖不值得（PLAN §0.5 要求直接依赖 ≤5 个）。
+// <a>/<title> 几个标签而新增一个直接依赖不值得（PLAN §0.5 要求直接依赖 ≤5 个）。
 func (c *Client) Discover(ctx context.Context, rawURL string) (DiscoverResult, error) {
 	target, err := normalizeURL(rawURL)
 	if err != nil {
@@ -79,25 +84,194 @@ func (c *Client) Discover(ctx context.Context, rawURL string) (DiscoverResult, e
 			displayHost(resp.finalURL), parseErr)
 	}
 
-	// 3) 看起来是网页：找 <link rel="alternate"> 链接
+	// 3) 看起来是网页：收集候选地址并逐个验证
 	page := string(resp.body)
 	base := documentBase(page, resp.finalURL)
+	pageTitle := collapseSpace(stripTags(htmlTitle(page)))
 
-	for _, candidate := range alternateLinks(page) {
-		href := absolutize(base, candidate)
-		if href == "" {
+	for _, candidate := range candidateURLs(page, base, resp.finalURL) {
+		// 页面本身就是这个地址时别再抓一遍：它刚刚才被解析失败过。
+		// 只省一次请求，但正是「首页就叫 /feed」的那类站点最常见的路径。
+		if candidate == resp.finalURL {
 			continue
 		}
-		title := collapseSpace(stripTags(htmlTitle(page)))
-		if title == "" {
-			title = hostTitle(href)
+		feedURL, err := c.verifyCandidate(ctx, candidate)
+		if err != nil {
+			// 单个候选失败静默继续：软 404（把 /feed 重定向到 HTML 首页）
+			// 在真实站点里是常态，不该让第一个失败就终止整轮发现。
+			continue
 		}
-		return DiscoverResult{FeedURL: href, SiteURL: resp.finalURL, Title: title}, nil
+		title := pageTitle
+		if title == "" {
+			title = hostTitle(feedURL)
+		}
+		return DiscoverResult{FeedURL: feedURL, SiteURL: resp.finalURL, Title: title}, nil
 	}
 
 	return DiscoverResult{}, fmt.Errorf(
 		"在 %s 里没找到订阅链接；可以试试直接粘贴 feed 地址（常见是 /feed、/rss、/atom.xml）",
 		displayHost(resp.finalURL))
+}
+
+// maxCandidates 是一次发现里最多验证几个候选地址（含 <link rel=alternate>）。
+//
+// 上限的作用是「别把用户输入变成站点扫描」：每个候选都要真发一次请求，
+// 不设上限时一个堆了几十条 <a href="/feed"> 的页面能把新建订阅拖到超时
+// （最坏情况每候选 10s 超时）。
+const maxCandidates = 6
+
+// feedHrefRe 认「看起来就是 feed」的链接路径：以 /feed、/rss、/atom（可带 .xml）结尾。
+var feedHrefRe = regexp.MustCompile(`(?i)(/feed|/rss|/atom)(\.xml)?$`)
+
+// feedExtensions 是明确的 feed 扩展名，路径以它们结尾也算候选。
+var feedExtensions = []string{".rss", ".atom"}
+
+// commonFeedPaths 是首页没写 <link rel=alternate> 时按顺序试的常见路径。
+//
+// 顺序按命中概率排。它们会被真的抓一次并解析，所以「猜错」的代价只是一次请求，
+// 不是存进一条死链。
+//
+// 刻意没有 Blogger 系（Blogspot 自定义域名）的 /feeds/posts/default?alt=rss：
+// 那套模板本身就在 <head> 里写了 rel=alternate，alternate 那条路已经覆盖它；
+// 而候选总数上限是 maxCandidates，多列一条只会把 /index.xml 挤掉。
+var commonFeedPaths = []string{
+	"/feed",
+	"/rss",
+	"/rss.xml",
+	"/atom.xml",
+	"/feed.xml",
+	"/index.xml",
+}
+
+// candidateURLs 收集候选 feed 地址，按可信度排序（alternate → 页面链接 → 常见路径），
+// 已绝对化、已去重，最多 maxCandidates 个。
+//
+// 拆成独立函数是为了能离线单测「排序 / 去重 / 上限」这三件容易写错的事，
+// 不必为它们搭服务端。
+func candidateURLs(page, base, docURL string) []string {
+	seen := make(map[string]bool, maxCandidates)
+	out := make([]string, 0, maxCandidates)
+
+	// 收满就停，返回 true 让调用方提前结束。
+	add := func(href string) bool {
+		absolute := absolutize(base, href)
+		if absolute == "" || seen[absolute] {
+			return len(out) >= maxCandidates
+		}
+		seen[absolute] = true
+		out = append(out, absolute)
+		return len(out) >= maxCandidates
+	}
+
+	for _, href := range alternateLinks(page) {
+		if add(href) {
+			return out
+		}
+	}
+	// base 传进去而不是先收 href 再在 add 里绝对化：feedAnchors 需要绝对地址
+	// 才能判断「这条锚点到底指向哪里」（相对写法 `<a href="feed">` 在
+	// /blog/ 页面上意味着 /blog/feed）。add 里那次 absolutize 对已经绝对的
+	// 地址是幂等的，不必为两条来源拆两种写法。
+	for _, href := range feedAnchors(page, base) {
+		if add(href) {
+			return out
+		}
+	}
+	if origin := originOf(docURL); origin != "" {
+		for _, path := range commonFeedPaths {
+			if add(origin + path) {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// feedAnchors 从页面里的 <a href> 找出「路径形状像 feed」的链接，返回**绝对地址**。
+//
+// 只认路径不认文案：文案写着「RSS」却指向 /subscribe 之类的介绍页很常见，
+// 真去抓那一页只会多一次无效请求。这里宁可从宽收集，因为每个候选后面
+// 都要经过 verifyCandidate 真发一次请求验证 —— 死链进不了库。
+//
+// 必须**先绝对化再判路径**，不能拿原始 href 直接给 looksLikeFeedPath：
+//   - `<a href="feed">RSS</a>` 这种相对写法在 /blog/ 页面上指的是 /blog/feed，
+//     而 url.Parse("feed") 只看得出 path="feed"，判「像不像 feed」时没有
+//     上下文可用；更糟的是它会被当成一个与基址无关的碎片，真正抓取时
+//     一律解析到站点根，于是 /blog/feed 这种合法地址永远发现不了。
+//   - `href="feed.xml"`、`href="./feed"` 同理，全都依赖 base 才能定下来。
+//
+// 跳过路径里含 /comments/ 的锚点（见 isCommentsFeedPath）：WordPress 系首页
+// 会挂一堆 `…/post/comments/feed`，它们也以 /feed 结尾、同样「像 feed」，
+// 会把 maxCandidates 的六个名额占满，最后把评论 feed 当站点 feed 入库。
+func feedAnchors(page, base string) []string {
+	var hrefs []string
+	for _, tag := range anchorTagRe.FindAllString(page, -1) {
+		href := strings.TrimSpace(parseAttrs(tag)["href"])
+		if href == "" {
+			continue
+		}
+		absolute := absolutize(base, href)
+		if absolute == "" || !looksLikeFeedPath(absolute) || isCommentsFeedPath(absolute) {
+			continue
+		}
+		hrefs = append(hrefs, absolute)
+	}
+	return hrefs
+}
+
+// isCommentsFeedPath 判断一个地址是不是「某篇文章的评论」feed。
+//
+// 评论 feed 与站点 feed 的形状完全一样（都以 /feed 结尾），只在中间那一段
+// 能区分开，所以只认 /comments/ 这个路径段（小写比较，少数站点写成 /Comments/）。
+// 代价是自建站点若真把评论放在别的前缀下会漏掉 —— 那种源本来就是少数，
+// 用户还可以直接粘 feed 地址。
+func isCommentsFeedPath(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(u.Path), "/comments/")
+}
+
+// looksLikeFeedPath 判断一个链接的路径是否像 feed 地址。
+//
+// 末尾斜杠先去掉再匹配：`/feed/` 与 `/feed` 是同一件事，而正则里的 $ 会把前者漏掉。
+func looksLikeFeedPath(href string) bool {
+	u, err := url.Parse(strings.TrimSpace(href))
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(strings.TrimRight(u.Path, "/"))
+	if path == "" {
+		return false
+	}
+	if feedHrefRe.MatchString(path) {
+		return true
+	}
+	for _, ext := range feedExtensions {
+		if strings.HasSuffix(path, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyCandidate 真发一次请求，确认候选地址确实能被解析成 feed。
+//
+// 返回跟随重定向后的真实地址（入库要用它，否则每次抓取都要多跳一次）；失败返回
+// error，由调用方静默跳过。这里必须走 doGet —— 超时与 5MB 上限只在那一个地方。
+func (c *Client) verifyCandidate(ctx context.Context, candidate string) (string, error) {
+	resp, err := c.doGet(ctx, candidate, "", "")
+	if err != nil {
+		return "", err
+	}
+	if resp.status < 200 || resp.status >= 300 {
+		return "", fmt.Errorf("%s 返回 HTTP %d", displayHost(candidate), resp.status)
+	}
+	if _, err := parseFeed(resp.body); err != nil {
+		return "", err
+	}
+	return resp.finalURL, nil
 }
 
 // feedRootTags 是各类 feed 文档的根元素，全部小写。
@@ -150,14 +324,15 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	return gofeed.NewParser().Parse(bytes.NewReader(body))
 }
 
-// linkTagRe / baseTagRe / titleTagRe 只匹配需要的三种标签。
+// linkTagRe / baseTagRe / titleTagRe / anchorTagRe 只匹配需要的四种标签。
 // 属性值里出现 ">" 的概率极低，这里接受这个理论上的误判。
 var (
-	linkTagRe  = regexp.MustCompile(`(?is)<link\b[^>]*>`)
-	baseTagRe  = regexp.MustCompile(`(?is)<base\b[^>]*>`)
-	titleTagRe = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
-	anyTagRe   = regexp.MustCompile(`(?s)<[^>]*>`)
-	attrPairRe = regexp.MustCompile(`(?is)([a-z_:][-a-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	linkTagRe   = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	baseTagRe   = regexp.MustCompile(`(?is)<base\b[^>]*>`)
+	titleTagRe  = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
+	anchorTagRe = regexp.MustCompile(`(?is)<a\b[^>]*>`)
+	anyTagRe    = regexp.MustCompile(`(?s)<[^>]*>`)
+	attrPairRe  = regexp.MustCompile(`(?is)([a-z_:][-a-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 )
 
 // parseAttrs 从标签文本里抽出属性表，键统一小写，值做 HTML 实体反转义。

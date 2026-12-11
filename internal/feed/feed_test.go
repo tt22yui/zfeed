@@ -133,7 +133,18 @@ func TestDiscover(t *testing.T) {
 	})
 
 	t.Run("没有 alternate", func(t *testing.T) {
-		_, err := client.Discover(ctx, srv.URL+"/plain.html")
+		// 这里必须另起一个「什么 feed 都没有」的站点，不能复用 newFixture：
+		// 它顺带提供了 /feed.xml，而第 3 步现在会去探测常见路径并按内容验证，
+		// 在 newFixture 上必然会命中那条 /feed.xml —— 那正是新行为要达到的效果，
+		// 但会让「全都没有」这个用例失去意义。
+		// 这个站点对任何路径都只回同一页 HTML，探测自然全部失败。
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(testHTMLNoAlternate))
+		}))
+		defer plain.Close()
+
+		_, err := client.Discover(ctx, plain.URL+"/plain.html")
 		if err == nil {
 			t.Fatal("没有订阅链接时应该报错")
 		}
