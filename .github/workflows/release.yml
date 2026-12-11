@@ -332,6 +332,18 @@ jobs:
         run: |
           set -euo pipefail
 
+          # 上一步「校验 arm64 包内容」把 $IMAGE:$TAG 这个 tag 移到了 arm64 镜像
+          # 上（那条 arm64 断言正是靠这个行为成立的）。不把 amd64 重新 load 回来，
+          # 下面这个闸门跑的就是 QEMU 模拟层 —— chown / setuid / setgid 在模拟层
+          # 的行为跟真机不是一回事，闸门就失去意义了。
+          gunzip -c "/tmp/zfeed-$TAG-linux-amd64.tar.gz" | docker load >/dev/null
+          arch="$(docker image inspect "$IMAGE:$TAG" --format '{{.Architecture}}')"
+          if [ "$arch" != "amd64" ]; then
+            echo "::error::bind 闸门要运行的镜像架构是 [$arch]，期望 amd64"
+            exit 1
+          fi
+          echo "bind 闸门运行架构：$arch"
+
           dir=/tmp/zfeed-bind
           cleanup() {
             docker rm -f zfeed-bind >/dev/null 2>&1 || true
@@ -392,13 +404,22 @@ jobs:
           echo "宿主目录权限位未被放宽：$perm"
 
           # 防上游把 distroless:latest 换成 nonroot 变体：那时容器一上来就是
-          # 65532，没有 chown 权限，自愈静默失效。
+          # 65532，没有 chown 权限，自愈静默失效 —— 而且容器照样能起来，只有
+          # 属主是错的，光看退出码发现不了。
+          #
+          # Config.User 空 / 0 / root 三种写法都表示以 uid 0 起步，全部放行。
+          # 别写成「非空即失败」：distroless:latest 自带 USER 0，删掉 Dockerfile
+          # 里的 USER 指令之后这里仍然是 "0"，而 "0" 就是 root。
           image_user="$(docker inspect --format '{{.Config.User}}' "$IMAGE:$TAG")"
-          if [ -n "$image_user" ]; then
-            echo "::error::镜像 Config.User 是 [$image_user]，必须为空 —— 以 root 起步才有权限修正宿主目录属主"
-            exit 1
-          fi
-          echo "镜像 Config.User 为空：以 root 起步，由程序自己降权到 65532"
+          case "$image_user" in
+            ""|0|root|0:0|root:root)
+              echo "镜像以 root 起步（Config.User=[$image_user]），由程序自己降权到 65532"
+              ;;
+            *)
+              echo "::error::镜像 Config.User 是 [$image_user]，必须是 root（空 / 0 / root）—— 只有以 root 起步才有权限修正宿主目录属主"
+              exit 1
+              ;;
+          esac
 
       # Release 正文 = 固定说明 + gh 自动生成的 changelog。
       # 固定说明放在最前面，是因为「附件是镜像包不是 rootfs」这件事
@@ -414,7 +435,7 @@ jobs:
           cat > "$notes" <<'EOF'
           ## 附件是镜像包，给 `docker load` 用
 
-          下面两个 `.tar.gz` 里装的是**完整镜像**（含 ENTRYPOINT、HEALTHCHECK、`nonroot` 用户）。
+          下面两个 `.tar.gz` 里装的是**完整镜像**（含 ENTRYPOINT、HEALTHCHECK，以 root 起步后自动降权到 65532）。
           `docker load` 进来就能直接跑：
 
           ```bash

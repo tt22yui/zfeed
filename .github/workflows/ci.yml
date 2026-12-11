@@ -196,7 +196,7 @@ jobs:
       # 两条断言，缺一不可：
       #   1) zfeed.lock 归 65532 —— 它是启动时第一个写的东西，属主对了同时证明了
       #      「chown 生效」和「降权生效」；
-      #   2) 镜像 Config.User 为空 —— 防上游把 distroless:latest 悄悄换成 nonroot
+      #   2) 镜像 Config.User 是 root —— 防上游把 distroless:latest 悄悄换成 nonroot
       #      变体。那种情况下容器一上来就是 65532，没有 chown 权限，自愈静默失效，
       #      而匿名卷那步依旧是绿的。
       - name: bind mount 冒烟：断言属主自愈 + 镜像以 root 起步
@@ -268,12 +268,21 @@ jobs:
           fi
           echo "宿主目录权限位未被放宽：$perm"
 
+          # Config.User 空 / 0 / root 三种写法都表示以 uid 0 起步，全部放行。
+          # 别写成「非空即失败」：distroless:latest 基础镜像自带 USER 0，我们删掉
+          # Dockerfile 里的 USER 指令之后这里仍然是 "0" —— 那正是我们想要的状态。
+          # 真正要拦的是 distroless:nonroot 变体（65532）：那种镜像一上来就没有
+          # chown 权限，自愈会静默失效，而且容器还能正常起来，只有属主是错的。
           image_user="$(docker inspect --format '{{.Config.User}}' zfeed:smoke)"
-          if [ -n "$image_user" ]; then
-            echo "::error::镜像 Config.User 是 [$image_user]，必须为空 —— 以 root 起步才有权限修正宿主目录属主"
-            exit 1
-          fi
-          echo "镜像 Config.User 为空：以 root 起步，由程序自己降权到 65532"
+          case "$image_user" in
+            ""|0|root|0:0|root:root)
+              echo "镜像以 root 起步（Config.User=[$image_user]），由程序自己降权到 65532"
+              ;;
+            *)
+              echo "::error::镜像 Config.User 是 [$image_user]，必须是 root（空 / 0 / root）—— 只有以 root 起步才有权限修正宿主目录属主"
+              exit 1
+              ;;
+          esac
 
       - name: 收尾（打印诊断后清理，无论成败）
         if: always()

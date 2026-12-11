@@ -147,6 +147,12 @@ If the log shows `open /data/zfeed.lock: permission denied`:
 - **0.1.2 and earlier**: for a host directory run `chown -R 65532:65532 <host-dir>`; for a named
   volume created by an old image, `docker volume rm zfeed-data` and let `docker run` recreate it.
 
+One kind of mount makes self-healing fail outright: NFS / SMB shares that are writable but do not
+allow ownership changes. On 0.1.3 the program reports the permission error and exits at startup.
+Switch to a named volume or a local directory rather than granting more privileges. The same
+applies to `user: "1000:1000"` in compose — the process then never starts as root, self-healing
+does not run at all, and removing `user:` is the fix; the program drops to 65532 on its own.
+
 With a host directory mount, never delete the data directory to work around this: the database
 and icons exist only there. Back it up first.
 

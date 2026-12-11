@@ -24,9 +24,13 @@ const (
 	readonlyHint = "（若为宿主目录挂载，请确认映射是「读写」而不是「只读」）"
 
 	// permHint 文件系统可写但权限不足：NFS / SMB 的 root_squash，或容器被
-	// --cap-drop / --read-only 卸掉了 chown 需要的权限。这类场景让用户去翻
-	// 「读写」开关只会白折腾一轮。
-	permHint = "（权限不足：NFS / SMB 挂载常见 root_squash 不允许改属主；若容器加了 --cap-drop=ALL 或 --read-only，请放开 CAP_CHOWN 与可写层）"
+	// --cap-drop 卸掉了 chown 需要的权限。这类场景让用户去翻「读写」开关只会
+	// 白折腾一轮。
+	//
+	// 这里最容易被误诊的是 compose 里的 `user:` —— 写了 user: 之后进程根本不是
+	// root 起步，Prepare 整个 no-op，接着所有 chown 都报 EPERM。此时提示「放开
+	// CAP_CHOWN」是让用户去调一个错的东西，正确动作是把 user: 删掉。
+	permHint = "（权限不足：NFS / SMB 挂载常见 root_squash 不允许改属主；若容器写了 user: 或加了 --cap-drop=ALL，请去掉 user: 让程序以 root 起步（它会自己降权到 65532），并放开 CAP_CHOWN）"
 
 	// genericHint 认不出具体 errno 时的兜底：覆盖面广，但不指错方向。
 	genericHint = "（若为宿主目录挂载，请确认映射可读写，且容器未被 --read-only / --cap-drop 限制）"

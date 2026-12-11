@@ -126,7 +126,10 @@ func walkOwnership(root string) []error {
 			// 返回 nil 让遍历继续：读不到的子树会被跳过，其它条目照修。
 			return nil
 		}
-		if chownErr := lchown(path, RunUID, RunGID); chownErr != nil {
+		// ENOENT 是竞态不是错误：WalkDir 读到条目之后、lchown 执行之前，
+		// 该条目可能已经被删掉了（图标缓存、-wal/-shm 都会被程序自己来回增删）。
+		// 文件都不存在了就没有属主可修，收下这个错误只会让整次启动失败。
+		if chownErr := lchown(path, RunUID, RunGID); chownErr != nil && !errors.Is(chownErr, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("%s: %w", path, chownErr))
 		}
 		return nil
@@ -176,7 +179,9 @@ func walkFirstLevel(root string) []error {
 		if ownedByRunUser(info) {
 			continue
 		}
-		if chownErr := lchown(path, RunUID, RunGID); chownErr != nil {
+		// 同 walkOwnership：info 是老快照，chown 时文件可能已经不在了。
+		// ENOENT 放过，其它 errno 照收。
+		if chownErr := lchown(path, RunUID, RunGID); chownErr != nil && !errors.Is(chownErr, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("%s: %w", path, chownErr))
 		}
 	}
