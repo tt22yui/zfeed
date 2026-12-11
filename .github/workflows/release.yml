@@ -440,8 +440,11 @@ jobs:
 
           ```bash
           docker load -i zfeed-vX.Y.Z-linux-amd64.tar.gz
-          docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data zfeed:vX.Y.Z
+          docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data ghcr.io/OWNER/REPO:vX.Y.Z
           ```
+
+          第二行里的镜像名必须带仓库地址：导包时 `--tag` 给的是 `ghcr.io/...:$TAG`，
+          包内 RepoTags 就是这个全名，写裸的 `zfeed:vX.Y.Z` 会去 Docker Hub 找、直接失败。
 
           它们**不是** `docker import` 用的 rootfs 压缩包。`docker import` 出来是一层空白
           文件系统，没有入口、没有健康检查、没有用户，跑不起来 —— 需要 rootfs 请直接用
@@ -459,6 +462,9 @@ jobs:
           # 正文里的 vX.Y.Z / OWNER/REPO 是占位符（heredoc 用了引号，不展开变量），
           # 这里换成这次的真实值，让命令能被直接复制粘贴。
           # 用 | 当分隔符，因为值里带 / 和 . 但不会带 |。
+          # 注意：正文里 `docker run` 的镜像名必须写 ghcr.io/OWNER/REPO:vX.Y.Z，
+          # 也就是导包时 `--tag "$IMAGE:$TAG"` 给的那个全名 —— tar 里的 RepoTags
+          # 就是它。写成裸的 zfeed:vX.Y.Z，读者 load 完按说明跑会找不到镜像。
           sed -i "s|vX\.Y\.Z|$TAG|g; s|ghcr\.io/OWNER/REPO|$IMAGE|g" "$notes"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
