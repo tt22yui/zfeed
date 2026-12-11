@@ -21,6 +21,7 @@ import (
 
 	"github.com/tt22yui/zfeed/internal/config"
 	"github.com/tt22yui/zfeed/internal/lockfile"
+	"github.com/tt22yui/zfeed/internal/privilege"
 	"github.com/tt22yui/zfeed/internal/server"
 	"github.com/tt22yui/zfeed/internal/store"
 )
@@ -72,6 +73,17 @@ func run() error {
 		// 让人一眼确认「我设的令牌到底起作用没有」，顺带提醒首次访问要加
 		// ?token=…，否则会被 401 挡在门外。
 		logger.Warn("访问令牌已启用", "hint", "首次访问请在地址后加 ?token=…，之后靠 cookie 免输")
+	}
+
+	// 数据目录自愈：容器以 root 启动（bind mount 会遮住镜像层里的属主），
+	// 这里把数据目录交给运行用户并立刻降权，所以必须排在 lockfile.Acquire
+	// 之前 —— 那是本进程第一个写 /data 的动作。降权之后本函数不再有任何
+	// 提权路径，HTTP 服务与抓取 worker 全部以 nonroot 运行。
+	if err := privilege.Prepare(cfg.DataDir); err != nil {
+		return err
+	}
+	if privilege.Dropped() {
+		logger.Info("已切换到运行用户", "uid", privilege.RunUID, "gid", privilege.RunGID)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

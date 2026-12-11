@@ -316,6 +316,90 @@ jobs:
           echo "arm64 包架构字段正确：$arch"
           echo "::endgroup::"
 
+      # 闸门（补）：宿主目录 bind mount 下的 /data 属主自愈。
+      #
+      # 上面那道闸门用的是匿名卷 —— 卷的属主随镜像走、天生就是 65532，所以
+      # **属主自愈写错了它照样绿**（internal/privilege 一行都不执行）。而
+      # 群晖 / 极空间的「文件夹映射」是宿主目录挂载，属主由宿主决定，那才是
+      # 0.1.2 秒退的真实现场。
+      #
+      # 单独一步而不是塞进上面那段：那段已经是一百多行的 mega-step，改动它的
+      # 风险高于这条检查带来的收益；这一步只做「起容器 → 等 /healthz → 看属主」。
+      - name: 闸门（补）：宿主目录挂载下 /data 属主自愈 + 镜像以 root 起步
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          dir=/tmp/zfeed-bind
+          cleanup() {
+            docker rm -f zfeed-bind >/dev/null 2>&1 || true
+            sudo rm -rf "$dir" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          cleanup
+          sudo mkdir -p "$dir"
+          # 复现 NAS 面板映射出来的现场：宿主目录归 root，镜像里的 COPY --chown
+          # 在这一层被完全遮住。
+          sudo chown 0:0 "$dir"
+          sudo chmod 755 "$dir"
+
+          if ! docker run -d --name zfeed-bind -p 9082:9080 -v "$dir":/data "$IMAGE:$TAG" >/dev/null; then
+            echo "::error::bind mount 场景下 docker run 失败，容器没建起来"
+            exit 1
+          fi
+
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:9082/healthz >/dev/null 2>&1; then
+              echo "第 ${i} 秒 /healthz 返回 200"
+              ok=1
+              break
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-bind 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "::error::bind mount 下容器第 ${i} 秒就变成 [$status]（/data 属主没修好就是这个表现）"
+                docker logs --tail 40 zfeed-bind 2>&1 || true
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::bind mount 下 30 秒内 /healthz 没起来"
+            docker logs --tail 40 zfeed-bind 2>&1 || true
+            exit 1
+          fi
+
+          # 锁文件是启动时第一个写的东西：属主对了，同时证明 chown 与降权都生效。
+          owner="$(stat -c '%u:%g' "$dir/zfeed.lock")"
+          if [ "$owner" != "65532:65532" ]; then
+            echo "::error::/data 属主自愈失败：zfeed.lock 属主是 [$owner]，期望 [65532:65532]"
+            sudo ls -ln "$dir" || true
+            exit 1
+          fi
+          echo "锁文件属主正确：$owner"
+
+          # 与 ci.yml 同一条不变量：属主对了不算完，权限位也不能被顺手放宽。
+          perm="$(stat -c '%a' "$dir")"
+          if [ "$perm" != "755" ]; then
+            echo "::error::宿主目录权限位被改成 [$perm]，期望 [755] —— 自愈只该补属主权限"
+            exit 1
+          fi
+          echo "宿主目录权限位未被放宽：$perm"
+
+          # 防上游把 distroless:latest 换成 nonroot 变体：那时容器一上来就是
+          # 65532，没有 chown 权限，自愈静默失效。
+          image_user="$(docker inspect --format '{{.Config.User}}' "$IMAGE:$TAG")"
+          if [ -n "$image_user" ]; then
+            echo "::error::镜像 Config.User 是 [$image_user]，必须为空 —— 以 root 起步才有权限修正宿主目录属主"
+            exit 1
+          fi
+          echo "镜像 Config.User 为空：以 root 起步，由程序自己降权到 65532"
+
       # Release 正文 = 固定说明 + gh 自动生成的 changelog。
       # 固定说明放在最前面，是因为「附件是镜像包不是 rootfs」这件事
       # 只有写在第一屏才会有人看。

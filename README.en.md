@@ -124,9 +124,36 @@ Everything is read from environment variables; there is no config file.
 
 ## Data and backup
 
-All state lives in a single volume at `/data`: `/data/zfeed.db` (SQLite in WAL mode) and
-`/data/icons/` (stored favicons). Backing up means copying the `zfeed-data` volume; moving to
-another machine means mounting the same volume.
+All state lives in a single directory at `/data`: `/data/zfeed.db` (SQLite in WAL mode) and
+`/data/icons/` (stored favicons). Backing up means copying that directory; moving to another
+machine means mounting it again.
+
+Both mount styles work, and they get their ownership from different places:
+
+- **Named volume**: `-v zfeed-data:/data` — ownership comes from the image.
+- **Host directory** (bind mount; the "folder mapping" in Synology / Zspace panels is the same
+  thing): `-v /srv/zfeed:/data`. It hides the image's `/data` entirely, so ownership is whatever
+  the host says — usually root or the NAS admin account.
+
+**Since 0.1.3 ownership is fixed automatically; there is nothing to do by hand.** The container
+starts as root, checks the owner of `/data` before writing anything, recursively changes it to
+`65532:65532` when it does not match, then immediately drops to nonroot (uid 65532). Root exists
+only for that instant — the HTTP server always runs as nonroot.
+
+If the log shows `open /data/zfeed.lock: permission denied`:
+
+- **0.1.3 and later**: check that the host directory mapping is read-write. A read-only mount
+  cannot be re-owned — that is the only case that still needs you.
+- **0.1.2 and earlier**: for a host directory run `chown -R 65532:65532 <host-dir>`; for a named
+  volume created by an old image, `docker volume rm zfeed-data` and let `docker run` recreate it.
+
+With a host directory mount, never delete the data directory to work around this: the database
+and icons exist only there. Back it up first.
+
+One more warning: with a host directory mount the program **really does change the owner of that
+directory and everything inside it to 65532** (without it nothing can be written). So do not share
+that directory with another service — use a named volume instead, or that service's files get
+re-owned too.
 
 ## Security note
 
@@ -135,6 +162,15 @@ everything. It belongs on a LAN or an internal network.
 
 To expose it to an untrusted network, put a reverse proxy in front for TLS and access control,
 and set `ZFEED_ACCESS_TOKEN`.
+
+### Kubernetes
+
+The image no longer pins a run-as user, so `securityContext.runAsNonRoot: true` is now rejected by
+the kubelet (`image will run as root`); set `runAsUser: 65532` / `runAsGroup: 65532` explicitly —
+but then the program is not root, **self-healing does not apply** and ownership is yours to arrange
+(chown in an init job, or a storage class that sets it) — or leave `runAsNonRoot` unset and let the
+program start as root and drop privileges right after fixing ownership. NFS / SMB mounts cannot be
+re-owned either; use a named volume. Single-host setups (docker, Synology, Zspace) are unaffected.
 
 ## Tech stack
 

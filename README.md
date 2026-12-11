@@ -111,17 +111,46 @@ ZFEED_DATA_DIR=./data ./zfeed
 ## 数据与备份
 
 所有状态都在 `/data` 一个卷里：`/data/zfeed.db`（SQLite，WAL 模式）和 `/data/icons/`
-（落盘的 favicon）。备份就是把 `zfeed-data` 这个卷拷走；换机器就是把同一个卷挂上去。
+（落盘的 favicon）。备份就是把这个目录拷走；换机器就是把它挂回去。
 
-容器起来就退、日志是 `open /data/zfeed.lock: permission denied`，说明用的是旧镜像建的卷
-（旧卷属主 root，新镜像里 `/data` 归 nonroot 65532）：`docker volume rm zfeed-data` 后
-重新 `docker run` 建卷即可 —— 卷里只有数据库和图标，删之前先备份。
+挂载方式两种都行，属主来源不一样：
+
+- **命名卷**：`-v zfeed-data:/data`，属主随镜像走；
+- **宿主目录**（bind mount，群晖 / 极空间面板里的「文件夹映射」也是这一类）：
+  `-v /srv/zfeed:/data`。它会整层遮住镜像里的 `/data`，目录属主由宿主决定 ——
+  通常是 root 或 NAS 管理员账号。
+
+**0.1.3 起属主会自动修正，不需要任何手工操作。** 容器以 root 启动，在写第一个文件
+之前检查 `/data` 属主，不对就递归改成 `65532:65532`，然后立刻降权到 nonroot
+（uid 65532）继续跑。root 只在启动那一瞬间存在，HTTP 服务本身始终是 nonroot。
+
+日志里出现 `open /data/zfeed.lock: permission denied` 时：
+
+- **0.1.3 及之后**：先确认宿主目录映射是「读写」而不是「只读」—— 只读挂载没法改属主，
+  这是唯一需要用户动手的情况；
+- **0.1.2 及更早**：宿主目录挂载要手工 `chown -R 65532:65532 <宿主目录>`；旧镜像建的
+  命名卷则 `docker volume rm zfeed-data` 后重新 `docker run` 建卷。
+
+宿主目录挂载遇到这个错误时**不要删数据目录**：数据库和图标只在那一份里，删了就没了，
+先备份再动手。
+
+还要提醒一句：宿主目录挂载下，程序会把这个目录**及其内容的属主真的改成 65532**（不改就写不
+进去）。所以这个目录不要和别的服务共用；非共用不可的话请改用命名卷，否则会把对方的文件属主
+一起改掉。
 
 ## 安全提醒
 
 默认**没有认证**，任何人都能读写你订阅的一切。它只适合局域网 / 内网。
 
 要暴露到不可信网络，请在前面挡一层反向代理做 TLS 与访问控制，并设置 `ZFEED_ACCESS_TOKEN`。
+
+### Kubernetes
+
+镜像不再固定运行用户，所以 `securityContext.runAsNonRoot: true` 现在会被 kubelet 拒掉
+（`image will run as root`），需要显式给 `runAsUser: 65532` / `runAsGroup: 65532` —— 但此时
+程序不是 root、**自愈不生效**，属主仍要自己保证（初始化 Job 里 chown，或用带属主设置的存储类）；
+或者不写 `runAsNonRoot`，让程序按设计以 root 起步、改完属主立刻降权。NFS / SMB 挂载同理改不了
+属主，请改用命名卷。docker / 群晖 / 极空间这类单机部署不受影响。
 
 ## 技术栈
 

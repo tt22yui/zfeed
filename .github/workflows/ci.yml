@@ -162,8 +162,126 @@ jobs:
           smoke_diag
           exit 1
 
+      # ---- bind mount 冒烟：本次「/data 属主自愈」改动唯一的真门禁 ----
+      #
+      # 上面那步用匿名卷，卷的属主随镜像走、天生就是 65532，所以**属主自愈写错
+      # 了它照样会绿**（internal/privilege 一行都不会被执行）。只有宿主目录挂载
+      # ——属主由宿主决定——才能把 chown + 降权这条链路真正跑一遍，而那正是
+      # 群晖 / 极空间「文件夹映射」用户的真实形态，也是 0.1.2 秒退的事故现场。
+      #
+      # 宿主目录故意做成 root:root：镜像里的 COPY --chown 在这里被完全遮住。
+      - name: bind mount 冒烟：起容器（宿主目录归 root）
+        run: |
+          set -euo pipefail
+
+          # 上一次残留（debug rerun / 自托管 runner）先清干净，否则 chown 断言会
+          # 被上一个容器的锁文件误导。
+          docker rm -f zfeed-bind >/dev/null 2>&1 || true
+          sudo rm -rf /tmp/zfeed-bind
+          sudo mkdir -p /tmp/zfeed-bind
+          sudo chown 0:0 /tmp/zfeed-bind
+          sudo chmod 755 /tmp/zfeed-bind
+          stat -c '宿主目录属主 %u:%g' /tmp/zfeed-bind
+
+          if ! docker run -d --name zfeed-bind -p 9082:9080 \
+            -e ZFEED_DATA_DIR=/data -v /tmp/zfeed-bind:/data zfeed:smoke; then
+            echo "::error::bind mount 场景下 docker run 失败（容器没建起来）"
+            # 红了要能直接看到原因：日志与宿主目录属主一并倒出来。
+            docker logs --tail 40 zfeed-bind 2>&1 || true
+            sudo ls -ln /tmp/zfeed-bind 2>&1 || true
+            exit 1
+          fi
+          docker inspect --format '启动后状态 {{.State.Status}}' zfeed-bind
+
+      # 两条断言，缺一不可：
+      #   1) zfeed.lock 归 65532 —— 它是启动时第一个写的东西，属主对了同时证明了
+      #      「chown 生效」和「降权生效」；
+      #   2) 镜像 Config.User 为空 —— 防上游把 distroless:latest 悄悄换成 nonroot
+      #      变体。那种情况下容器一上来就是 65532，没有 chown 权限，自愈静默失效，
+      #      而匿名卷那步依旧是绿的。
+      - name: bind mount 冒烟：断言属主自愈 + 镜像以 root 起步
+        run: |
+          set -euo pipefail
+
+          esc_ann() {
+            local s="$1"
+            s="${s//'%'/'%25'}"
+            s="${s//$'\r'/}"
+            s="${s//$'\n'/'%0A'}"
+            printf '%s' "$s"
+          }
+
+          bind_diag() {
+            local state owner logs msg
+            state="$(docker inspect \
+              --format '{{.State.Status}}/exit={{.State.ExitCode}}/oom={{.State.OOMKilled}}' \
+              zfeed-bind 2>&1 || echo '容器不存在')"
+            owner="$(sudo ls -ln /tmp/zfeed-bind 2>&1 | tr -s ' ' || true)"
+            logs="$(docker logs --tail 40 zfeed-bind 2>&1 || true)"
+            logs="${logs:0:1000}"
+            msg="容器状态 $state | /tmp/zfeed-bind 内容（属主列）如下"
+            msg="$msg"$'\n'"$owner"
+            msg="$msg"$'\n'"docker logs --tail 40："
+            msg="$msg"$'\n'"$logs"
+            printf '::error::%s\n' "$(esc_ann "$msg")"
+          }
+
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:9082/healthz >/dev/null 2>&1; then
+              echo "第 ${i} 秒 /healthz 返回 200"
+              ok=1
+              break
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' zfeed-bind 2>/dev/null || echo 'missing')"
+            case "$status" in
+              exited|dead|missing)
+                echo "bind mount 下容器第 ${i} 秒就变成 [$status] —— /data 属主没修好就是这个表现"
+                bind_diag
+                exit 1
+                ;;
+            esac
+            sleep 1
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "bind mount 下 30 秒内 /healthz 没起来"
+            bind_diag
+            exit 1
+          fi
+
+          owner="$(stat -c '%u:%g' /tmp/zfeed-bind/zfeed.lock)"
+          if [ "$owner" != "65532:65532" ]; then
+            echo "::error::/data 属主自愈失败：zfeed.lock 属主是 [$owner]，期望 [65532:65532]"
+            bind_diag
+            exit 1
+          fi
+          echo "锁文件属主正确：$owner（宿主目录 root → 运行用户 65532）"
+
+          # 只断言「属主对了」不够，还得钉住「没顺手放宽权限」：哪天
+          # ensureOwnerAccess 写成 chmod 777，上面那条照样绿。755 是正常路径的
+          # 终点（原本 755 原样保留；原本 0555 补上属主 w 之后也是 755）。
+          perm="$(stat -c '%a' /tmp/zfeed-bind)"
+          if [ "$perm" != "755" ]; then
+            echo "::error::宿主目录权限位被改成 [$perm]，期望 [755] —— 自愈只该补属主权限，不该放宽给所有人"
+            bind_diag
+            exit 1
+          fi
+          echo "宿主目录权限位未被放宽：$perm"
+
+          image_user="$(docker inspect --format '{{.Config.User}}' zfeed:smoke)"
+          if [ -n "$image_user" ]; then
+            echo "::error::镜像 Config.User 是 [$image_user]，必须为空 —— 以 root 起步才有权限修正宿主目录属主"
+            exit 1
+          fi
+          echo "镜像 Config.User 为空：以 root 起步，由程序自己降权到 65532"
+
       - name: 收尾（打印诊断后清理，无论成败）
         if: always()
         run: |
           docker inspect --format '容器状态 {{.State.Status}}/exit={{.State.ExitCode}}' zfeed-smoke 2>/dev/null || true
           docker rm -f zfeed-smoke >/dev/null 2>&1 || true
+          # bind mount 那套：容器里已经把 /tmp/zfeed-bind 的属主改成 65532，
+          # runner 上删它得用 sudo。
+          docker logs --tail 20 zfeed-bind 2>/dev/null || true
+          docker rm -f zfeed-bind >/dev/null 2>&1 || true
+          sudo rm -rf /tmp/zfeed-bind 2>/dev/null || true
