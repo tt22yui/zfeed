@@ -12,10 +12,14 @@
 // 单用户本地应用，主题是「这台设备」的偏好，跨设备不一致可以接受，
 // 也为它单开一张表 / 一个接口不划算。
 //
-// 本文件只做三件事，且**不依赖 DOM 结构**（模板里只需一个 data-theme 属性）：
+// 本文件做四件事，且**不依赖 DOM 结构**（模板里只需一个 data-theme 属性）：
 //   1. 解析三档 → 算成 light / dark
 //   2. 写到 <html data-theme> + style.color-scheme + meta[theme-color]
 //   3. 模式为 system 时监听系统切换
+//   4. 「无图模式」：按 localStorage 给 <html> 加 / 去 no-images（同样必须首帧生效）
+//
+// 主题与无图是两个互不相干的浏览器偏好，共用这个文件只是因为它们都需要
+// 「在 <head> 同步执行」这一条硬约束——多一个同步请求不值得，合并代价最小。
 (function () {
   "use strict";
 
@@ -89,5 +93,51 @@
     }
   };
 
+  /* ---------- 无图模式（设置页「阅读」面板，浏览器偏好） ---------- */
+
+  // 为什么放在这个文件里、而且与主题一样在 <head> 同步执行：
+  //   「无图」必须在首帧就生效。若等到 app.js（defer）才加 class，
+  //   列表缩略图与正文图片会先按正常样式画出来、开始下载，然后才被藏掉——
+  //   用户看到一次闪现，流量也已经出去了。
+  //
+  // 存储：localStorage["zfeed.noImages"]，默认关。与 zfeed.autoFullText 的约定相反：
+  //   那个默认开、只在关时写 "off"；这个默认关，所以只在开时写 "on"。
+  //   两种方向都是「让缺失的键等于默认值」，区别只在于默认值是哪一头。
+  var IMAGES_KEY = "zfeed.noImages";
+  var NO_IMAGES_CLASS = "no-images";
+
+  // 读当前开关。存储被隐私模式挡住时按默认（关）处理，不抛错。
+  function readNoImages() {
+    try {
+      return window.localStorage.getItem(IMAGES_KEY) === "on";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 唯一的应用点：CSS 只认 html.no-images，这里只管这一个 class。
+  function applyNoImages() {
+    document.documentElement.classList.toggle(NO_IMAGES_CLASS, readNoImages());
+  }
+
+  // 给 settings.js 的接口，形制与 zfeedTheme 一致：get 读、set 写并立刻生效。
+  window.zfeedImages = {
+    get: readNoImages,
+    set: function (on) {
+      var next = !!on;
+      try {
+        // 关掉时删键而不是写 "off"：默认值就是关，留着 "off" 只会让存储里
+        // 多一个和「从没设置过」等价的值，排查时反而要多想一步。
+        if (next) window.localStorage.setItem(IMAGES_KEY, "on");
+        else window.localStorage.removeItem(IMAGES_KEY);
+      } catch (e) {
+        /* 存不下也照样把这一屏切对 */
+      }
+      applyNoImages();
+      return next;
+    }
+  };
+
+  applyNoImages();
   apply();
 })();

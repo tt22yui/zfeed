@@ -381,6 +381,13 @@ button {
   margin-top: 18px;
 }
 
+/* 危险操作的主按钮（清空全部）。只换底色，尺寸/圆角/字号与 .btn-primary 一致：
+   它出现在同一个 .sheet-actions 里，与「取消」必须严丝合缝地对齐。
+   --danger 在深浅两套里都是「能压住 --on-accent 字」的那一档，复用同一变量即可。 */
+.btn-danger {
+  background: var(--danger);
+}
+
 .btn-ghost {
   height: 34px;
   padding: 0 14px;
@@ -501,6 +508,63 @@ dialog::backdrop {
   transform: none;
 }
 
+/* ---------- 右键菜单（左栏订阅源 / 中间栏列表共用） ---------- */
+
+/* position: fixed 是必须的：坐标来自 contextmenu 事件的 clientX/clientY（视口坐标），
+   用 absolute 会跟着页面的滚动容器偏移。z-index 只需压过侧栏（30）与遮罩（20）；
+   toast 是 60，让它压住菜单——提示是瞬时的、且不能被菜单挡住。 */
+.ctx-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 160px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+/* hidden 必须压得住上面的固定定位（同 .feeds-empty[hidden] 的处理）。 */
+.ctx-menu[hidden] {
+  display: none;
+}
+
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+}
+
+.ctx-item:hover {
+  background: var(--accent-soft);
+}
+
+/* ---------- 无图模式（设置页「阅读」面板，浏览器偏好） ---------- */
+
+/* 隐藏列表缩略图与正文图片（含 <picture> 包装）。
+   `display: none` 之后这些元素不在渲染树里，浏览器不会为它们发起图片请求；
+   再叠加 ingest 给正文图片补的 loading="lazy"，连视口外的图片通常也不会下载。
+   注意措辞：这是「基本不下载」，不是 100% 保证——已经从缓存里有的、
+   或浏览器提前预取过的资源，CSS 收不回来。
+   三种选择器都列出来：.item-thumb 是缩略图的容器（连 16:9 占位一起藏掉），
+   .article-body img 直接命中正文图，picture 是源站用 <picture><source> 的写法。
+   .article-body picture 这条**纯防御**：清洗白名单（internal/sanitize）不放行
+   picture / source，正文里根本不会出现它们，所以现在这条规则命中不到任何东西。
+   留着是因为「无图」是个用户可感知的承诺：以后若有人放宽白名单加了 picture，
+   漏掉这里就会表现为「开了无图还是有图」，而且很难查。 */
+
+/* 「不下载」这件事由两条一起成立：display:none + ingest 注入的 loading="lazy"。
+   只删其中一条就退化成「藏了但仍下载」——改 ingest 的 rewriteHTML 或 sanitize 的
+   loading 白名单时必须回头看一眼这里（详见 PLAN §2 #7）。 */
+.no-images .item-thumb,
+.no-images .article-body img,
+.no-images .article-body picture {
+  display: none !important;
+}
+
 /* ---------- 设置页 ---------- */
 
 .page-settings {
@@ -579,12 +643,20 @@ dialog::backdrop {
   word-break: break-all;
 }
 
-.todo {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--ink-2);
-  font-size: 13.5px;
-  line-height: 2;
+/* 「存储」面板里的手动清理按钮行：两个文字按钮同一基线，与 kv 明细拉开一点距离。
+   按钮复用 .feeds-action 的语言（无边框、靠下划线，hover 才变色），
+   危险项靠 .feeds-action-danger 的 --danger 提示——不额外造一套按钮样式。 */
+.purge-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+/* 表格里的 .feeds-action + .feeds-action 有 12px 左边距，这里由 flex gap 统一管间距，
+   否则两个按钮之间会出现 28px，比整块面板的节奏宽一拍。 */
+.purge-row .feeds-action + .feeds-action {
+  margin-left: 0;
 }
 
 .settings-foot {
@@ -621,6 +693,46 @@ dialog::backdrop {
   font-size: 12px;
   line-height: 1.7;
   color: var(--ink-3);
+}
+
+/* 同一个面板里的第二个偏好转：与上一个拉开距离，避免两组「勾选框 + 说明」
+   挤成一坨看不出是两件事。 */
+.pref-row-next {
+  margin-top: 14px;
+}
+
+/* ---------- 设置页：OPML 导入 / 导出 ---------- */
+
+/* 一行放「导出链接 + 文件选择 + 导入按钮」，三者同一基线。
+   与 .folder-create 同一套排布，只是多一个链接。 */
+.opml-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* .feeds-action 本来是表格里的文字按钮（无边框、靠下划线），用作链接时
+   必须显式去掉 <a> 的默认修饰，否则会出现「蓝色带下划线 + 自绘下划线」两层。 */
+.opml-export {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom-color: var(--accent-line);
+}
+
+.opml-export:hover {
+  border-bottom-color: var(--accent);
+}
+
+/* 原生 file 输入框只做尺寸约束：不同浏览器的按钮长相无法统一，
+   与其自绘一套「选择文件」控件，不如让它保持原生（可点区域也够大）。 */
+.opml-file {
+  flex: 1 1 240px;
+  min-width: 0;
+  border-color: var(--rule);
+  background: var(--bg-field);
+  font-size: 12.5px;
 }
 
 /* ---------- 设置页：外观 ---------- */

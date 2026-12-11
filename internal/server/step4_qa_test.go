@@ -1259,6 +1259,23 @@ func TestQAFrontendFailureIsNotSilent(t *testing.T) {
 	}
 }
 
+// funcBody 从源码里切出 `function xxx(...) {` 到收尾 `  }` 之间的文本。
+//
+// 不做真正的语法分析，也不需要：app.js 是 IIFE 内 2 空格缩进的函数声明，
+// 收尾行就是恰好两空格的 `}`（嵌套的匿名函数缩进更深，不会误判）。
+// 找不到函数头时返回 ok=false，让调用方退化成全局断言。
+func funcBody(src, header string) (string, bool) {
+	start := strings.Index(src, header)
+	if start < 0 {
+		return "", false
+	}
+	rest := src[start:]
+	if end := strings.Index(rest, "\n  }\n"); end >= 0 {
+		return rest[:end], true
+	}
+	return rest, true
+}
+
 // TestQAFrontendStaticContract 是 D14/D15/D16 的静态契约（浏览器不可用时的降级）。
 //
 // 断言的是「前端代码里必须存在的、少一条就会出 bug 的关键点」，
@@ -1294,14 +1311,13 @@ func TestQAFrontendStaticContract(t *testing.T) {
 	// fetch-content 无 body 也必须传 {}，否则 Content-Type 缺失。
 	mustContain("app.js", src, `/fetch-content", {}`)
 
-	// 滚动自动已读：键名、70%、2s、off 开关、只触发一次。
-	mustContain("app.js", src,
-		`"zfeed.autoRead"`,
-		`AUTO_READ_RATIO = 0.7`,
-		`AUTO_READ_DWELL = 2000`,
-		`!== "off"`,
-		`autoRead.done = true`,
-	)
+	// 打开即已读（2026-12-11 把「滚动自动已读」整套删掉了）：
+	// 打开文章后静默标已读，且当前列表项要保留（keepInList）——
+	// 否则在「未读」视图里点开一篇，那一项会从鼠标底下消失。
+	mustContain("app.js", src, `markOpenedAsRead`, `keepInList: true`)
+	if strings.Contains(src, "AUTO_READ_RATIO") || strings.Contains(src, `"zfeed.autoRead"`) {
+		t.Fatalf("滚动自动已读应已删除，app.js 里不该再有 AUTO_READ_* / zfeed.autoRead")
+	}
 
 	// 筛选视图里改状态要能摘掉这一项（未读视图标已读、星标视图取消星标）。
 	mustContain("app.js", src,
@@ -1318,6 +1334,39 @@ func TestQAFrontendStaticContract(t *testing.T) {
 
 	// 列表项确实带 is-unread（前端摘除/切换依赖它）。
 	mustContain("app.css", cssSrc, `.feed-icon.is-broken`, `.tool-btn.is-on`)
+
+	// 列表刷新必须把「非 2xx」和「真空列表」分开：
+	//   非 2xx → throw 到 catch，只 toast，DOM 一个字符不动；
+	//   200 + 空 body → 合法空视图，才清空列表。
+	// 曾经的 `res.ok ? res.text() : ""` 把两者折成同一个空串，一次 500 就会把
+	// 屏幕上的文章全抹掉且毫无提示（数据没丢，但用户以为全没了）。
+	mustContain("app.js", src, `if (!res.ok) throw new Error("refresh failed")`)
+	if body, ok := funcBody(src, "function refreshList()"); ok {
+		if strings.Contains(body, `res.ok ? res.text() : ""`) {
+			t.Fatal("refreshList 不该再把非 2xx 折成空串：那会把 500 当成空列表")
+		}
+		if !strings.Contains(body, `html && html.trim() ? html : ""`) {
+			t.Fatal("refreshList 必须保留「200 + 空 body 才清空列表」这条分支")
+		}
+	} else if !strings.Contains(src, `html && html.trim() ? html : ""`) {
+		t.Fatal("app.js 里找不到 refreshList 的函数体，也找不到「空 body 清空列表」的分支")
+	}
+
+	// 右键菜单（左栏订阅源「全部标为已读」/ 中间栏列表「刷新」）：
+	// 两个容器都必须在 body 末尾、样式只有一个 .ctx-menu；判定里必须有
+	// closest("#entry-list") —— 只用 li.item 的话，空列表时右键就没菜单了。
+	layoutHTML, err := os.ReadFile(filepath.Join("..", "web", "templates", "layout.html"))
+	if err != nil {
+		t.Fatalf("读取 layout.html 失败: %v", err)
+	}
+	mustContain("layout.html", string(layoutHTML),
+		`id="list-ctx-menu"`, `data-action="ctx-refresh-list"`,
+		`id="feed-ctx-menu"`, `data-action="ctx-mark-read"`,
+	)
+	mustContain("app.js", src,
+		`closest("#entry-list")`,
+		`case "ctx-refresh-list":`,
+	)
 
 	entries, err := os.ReadFile(filepath.Join("..", "web", "templates", "partials", "entries.html"))
 	if err != nil {

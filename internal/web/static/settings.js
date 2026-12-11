@@ -1,6 +1,6 @@
 // 竹简 zfeed — 设置页：订阅源与分组的管理，原生 JS，无框架、无构建链。
 //
-// 只做十三件事：
+// 只做下面这些事：
 // 1. 改标题（PATCH title）
 // 2. 改抓取间隔（PATCH intervalMin）
 // 3. 改缓存上限（PATCH maxEntries）
@@ -12,8 +12,12 @@
 // 9. 调分组顺序（POST /api/folders/{id}/move）
 // 10. 删分组（DELETE，同样先过 dialog 确认）
 // 11. 轻提示
-// 12. 阅读偏好（localStorage）：正文滚到底自动标已读
+// 12. 阅读偏好（localStorage）：打开文章自动展开全文、无图模式
 // 13. 外观偏好（localStorage）：浅色 / 深色 / 跟随系统
+// 14. 手动清理文章（POST /api/entries/purge：清理已读 / 清空全部）
+// 15. 导入 OPML（读文件 → POST /api/opml）
+// 16. 导出 OPML（纯 <a href="/api/opml" download>，本文件不参与）
+// 17. 输入框自动填充守卫在 autofill.js（本文件不参与）
 //
 // 行的 HTML 全部由服务端模板产出，这里只改 value / textContent / class，
 // 不拼任何结构（CSP 也禁掉了内联脚本与 eval）。
@@ -863,44 +867,265 @@
     });
   }
 
-  /* ---------- 阅读偏好：正文滚到底自动标已读 ---------- */
+  /* ---------- 阅读偏好：打开文章时自动展开全文 ---------- */
 
-  // 为什么放 localStorage 而不是落库（PLAN §2 #9 的「可开关」）：
-  // 这个开关决定的是「这台浏览器要不要多发一个 PATCH」，属于客户端行为，
-  // 不是账号级配置。跨设备不一致可以接受，也省掉一整套 settings 读写 API
-  // （后端目前没有任何 settings 端点，为了一比特新开一个不划算）。
-  //
-  // 键值与 app.js 里的 AUTO_READ_KEY 必须一致：只在「关」的时候写 "off"，
+  // 键值与 app.js 的 AUTO_FULLTEXT_KEY 必须一致：只在「关」的时候写 "off"，
   // 键不存在（或被隐私模式挡住读不到）一律视为开。
-  var AUTO_READ_KEY = "zfeed.autoRead";
+  // 之所以放 localStorage：它同样只是「这台浏览器要不要发这个请求」，
+  // 而且「源只给摘要」是每篇文章各自的属性，服务端已经判过，
+  // 不需要再为它新增一套 settings 读写。
+  var AUTO_FULLTEXT_KEY = "zfeed.autoFullText";
 
-  function readAutoRead() {
+  function readAutoFullText() {
     try {
-      return window.localStorage.getItem(AUTO_READ_KEY) !== "off";
+      return window.localStorage.getItem(AUTO_FULLTEXT_KEY) !== "off";
     } catch (e) {
       return true;
     }
   }
 
-  function writeAutoRead(enabled) {
+  function writeAutoFullText(enabled) {
     try {
-      if (enabled) window.localStorage.removeItem(AUTO_READ_KEY);
-      else window.localStorage.setItem(AUTO_READ_KEY, "off");
+      if (enabled) window.localStorage.removeItem(AUTO_FULLTEXT_KEY);
+      else window.localStorage.setItem(AUTO_FULLTEXT_KEY, "off");
     } catch (e) {
       /* 存不下就算了：下次进设置页会回到默认（开） */
     }
   }
 
-  var autoReadCheck = document.querySelector('[data-pref="autoRead"]');
-  if (autoReadCheck) {
-    // 回填一次：模板里先写 checked（JS 未加载时与默认行为一致），
-    // 这里按真实存储值纠正。
-    autoReadCheck.checked = readAutoRead();
-    autoReadCheck.addEventListener("change", function () {
-      writeAutoRead(autoReadCheck.checked);
-      toast(autoReadCheck.checked ? "已开启：正文滚到底自动标已读" : "已关闭：正文滚到底自动标已读");
+  var autoFullTextCheck = document.querySelector('[data-pref="autoFullText"]');
+  if (autoFullTextCheck) {
+    autoFullTextCheck.checked = readAutoFullText();
+    autoFullTextCheck.addEventListener("change", function () {
+      writeAutoFullText(autoFullTextCheck.checked);
+      toast(autoFullTextCheck.checked ? "已开启：打开文章时自动展开全文" : "已关闭：打开文章时自动展开全文");
     });
   }
+
+  /* ---------- 阅读偏好：无图模式 ---------- */
+
+  // 与自动全文相反的一把键：默认**关**，所以只在开启时写 "on"
+  // （理由见 theme.js 的 IMAGES_KEY：两种方向都只是让「缺失的键」等于默认值）。
+  //
+  // 真正的落地在 theme.js 的 zfeedImages：它负责加 / 去 <html class="no-images">，
+  // 而且必须首帧生效（否则图片会先画出来再被藏掉，流量也已经出去了）。
+  // 这里只做两件事——按存储回填复选框、点击时调 zfeedImages.set 并提示。
+  // 不在本文件重复一套读写：两份实现迟早会漂，而无图开关错一次就是「图片全没」。
+  var NO_IMAGES_KEY = "zfeed.noImages";
+
+  function readNoImages() {
+    if (window.zfeedImages && window.zfeedImages.get) return window.zfeedImages.get();
+    try {
+      return window.localStorage.getItem(NO_IMAGES_KEY) === "on";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function writeNoImages(on) {
+    if (window.zfeedImages && window.zfeedImages.set) {
+      window.zfeedImages.set(on);
+      return;
+    }
+    // theme.js 没加载成功时的兜底：至少让下一次进入页面生效。
+    try {
+      if (on) window.localStorage.setItem(NO_IMAGES_KEY, "on");
+      else window.localStorage.removeItem(NO_IMAGES_KEY);
+    } catch (e) {
+      /* 存不下也照样给提示，用户至少知道自己点了什么 */
+    }
+    document.documentElement.classList.toggle("no-images", !!on);
+  }
+
+  var noImagesCheck = document.querySelector('[data-pref="noImages"]');
+  if (noImagesCheck) {
+    // 模板里没写 checked（默认关），这里按真实存储值纠正。
+    noImagesCheck.checked = readNoImages();
+    noImagesCheck.addEventListener("change", function () {
+      writeNoImages(noImagesCheck.checked);
+      toast(noImagesCheck.checked ? "已开启：正文与列表都不显示图片" : "已关闭：恢复显示图片");
+    });
+  }
+
+  /* ---------- 导入 OPML ---------- */
+
+  // 文件上限与后端 internal/server/opml.go 的 maxOPMLBody 一致。
+  // 前端先拦一道只是省掉一次注定被拒的上传，权威判断仍在后端。
+  var OPML_MAX_BYTES = 5 * 1024 * 1024;
+
+  var opmlFile = document.getElementById("opml-file");
+  var opmlButton = document.querySelector('[data-action="import-opml"]');
+
+  function importOPML() {
+    if (!opmlFile || !opmlFile.files || !opmlFile.files.length) {
+      toast("先选择一个 OPML 文件");
+      return;
+    }
+    var file = opmlFile.files[0];
+    if (file.size > OPML_MAX_BYTES) {
+      toast("OPML 文件超过 5MB 上限");
+      return;
+    }
+
+    if (opmlButton) opmlButton.disabled = true;
+
+    var reader = new FileReader();
+    reader.onerror = function () {
+      toast("读取文件失败");
+      if (opmlButton) opmlButton.disabled = false;
+    };
+    reader.onload = function () {
+      var text = typeof reader.result === "string" ? reader.result : "";
+      apiJSON("POST", "/api/opml", { opml: text })
+        .then(function (data) {
+          var r = data || {};
+          var imported = typeof r.imported === "number" ? r.imported : 0;
+          var skipped = typeof r.skipped === "number" ? r.skipped : 0;
+          var failed = typeof r.failed === "number" ? r.failed : 0;
+          // 整页重取：订阅源表、分组树、「存储」里的数字全都变了。
+          // 提示靠 sessionStorage 跨重载保留。
+          flashAndReload("导入完成：新增 " + imported + "，跳过 " + skipped + "，失败 " + failed);
+        })
+        .catch(function (err) {
+          toast(err.message || "导入失败");
+          if (opmlButton) opmlButton.disabled = false;
+        });
+    };
+    reader.readAsText(file);
+  }
+
+  if (opmlButton) opmlButton.addEventListener("click", importOPML);
+
+  /* ---------- 手动清理文章 ---------- */
+
+  // 两个都不可撤销，所以各配一个原生 dialog 二次确认（不做 window.confirm：
+  // 与删源 / 删分组那两处保持同一套观感，也顺手拿到焦点陷阱）。
+  //
+  // 确认文案里的「将删除 N 篇」读按钮上的 data-purge-count —— 那个数由服务端
+  // 用**与删除完全相同的口径**算出来（清理已读 = is_read=1 AND is_starred=0），
+  // 所以确认框承诺的数量不会跟真删的对不上。删完仍然以响应里的 deleted 为准。
+  var purgeReadDialog = document.getElementById("purge-read-dialog");
+  var purgeReadText = document.getElementById("purge-read-text");
+  var purgeAllDialog = document.getElementById("purge-all-dialog");
+  var purgeAllText = document.getElementById("purge-all-text");
+
+  // 正在进行的模式（"read" / "all"）。请求期间两个入口都禁掉：
+  // 第一批还没删完就再点一次，只会得到两个都不准的 deleted。
+  var purging = false;
+
+  function purgeTrigger(mode) {
+    return document.querySelector('[data-action="' + (mode === "all" ? "purge-all" : "purge-read") + '"]');
+  }
+
+  function openPurgeDialog(mode) {
+    if (purging) return;
+
+    var trigger = purgeTrigger(mode);
+    var count = trigger ? parseInt(trigger.getAttribute("data-purge-count") || "", 10) : NaN;
+
+    // 库里确实没什么可删：直接提示，不必让用户走一遍确认再看到一个 0。
+    if (!isNaN(count) && count === 0) {
+      toast("没有可清理的文章");
+      return;
+    }
+
+    var dialogEl = mode === "all" ? purgeAllDialog : purgeReadDialog;
+    var textEl = mode === "all" ? purgeAllText : purgeReadText;
+    var total = isNaN(count) ? "" : String(count);
+
+    if (textEl) {
+      if (mode === "all") {
+        textEl.textContent =
+          "将清空 " + (total || "全部") + " 篇文章（含星标与未读）。订阅源与分组不受影响。此操作不可撤销。";
+      } else {
+        textEl.textContent =
+          "将删除 " + (total || "全部") + " 篇已读文章，星标文章会保留。此操作不可撤销。";
+      }
+    }
+
+    if (dialogEl) {
+      if (typeof dialogEl.showModal === "function") dialogEl.showModal();
+      else dialogEl.setAttribute("open", "");
+    }
+  }
+
+  function closePurgeDialog(dialogEl) {
+    if (!dialogEl) return;
+    if (typeof dialogEl.close === "function") dialogEl.close();
+    else dialogEl.removeAttribute("open");
+  }
+
+  function runPurge(mode) {
+    if (purging) return;
+    purging = true;
+
+    closePurgeDialog(mode === "all" ? purgeAllDialog : purgeReadDialog);
+
+    var readBtn = purgeTrigger("read");
+    var allBtn = purgeTrigger("all");
+    if (readBtn) readBtn.disabled = true;
+    if (allBtn) allBtn.disabled = true;
+
+    apiJSON("POST", "/api/entries/purge", { mode: mode })
+      .then(function (data) {
+        var deleted = data && typeof data.deleted === "number" ? data.deleted : 0;
+        if (deleted === 0) {
+          // 数量是删之前算的，期间可能被裁旧删光了：不上报重载，只说明一声。
+          toast("没有可清理的文章");
+          purging = false;
+          if (readBtn) readBtn.disabled = false;
+          if (allBtn) allBtn.disabled = false;
+          return;
+        }
+        // 文章总数、左栏计数、按钮上的 data-purge-count 全都变了，
+        // 只能让服务端重渲一屏。提示靠 sessionStorage 跨重载保留。
+        flashAndReload(mode === "all" ? "已清空 " + deleted + " 篇" : "已清理 " + deleted + " 篇");
+      })
+      .catch(function (err) {
+        toast(err.message || "清理失败");
+        purging = false;
+        if (readBtn) readBtn.disabled = false;
+        if (allBtn) allBtn.disabled = false;
+      });
+  }
+
+  // 清理相关的按钮都用委托：两个面板按钮 + 两个 dialog 里的四颗按钮，
+  // 逐个绑定要写六次，而且将来加「只清未读」时不用再改这里。
+  document.addEventListener("click", function (event) {
+    var node = event.target instanceof Element ? event.target : null;
+    if (!node) return;
+    var trigger = node.closest("[data-action]");
+    if (!trigger) return;
+
+    switch (trigger.getAttribute("data-action")) {
+      case "purge-read":
+        openPurgeDialog("read");
+        break;
+      case "purge-all":
+        openPurgeDialog("all");
+        break;
+      case "cancel-purge":
+        closePurgeDialog(purgeReadDialog);
+        closePurgeDialog(purgeAllDialog);
+        break;
+      case "confirm-purge-read":
+        runPurge("read");
+        break;
+      case "confirm-purge-all":
+        runPurge("all");
+        break;
+    }
+  });
+
+  // 点遮罩关闭：事件目标是 dialog 本身说明点在了 backdrop 上（与删源那个同）。
+  // 不用额外处理 pending 状态：runPurge 由 dialog 里的确认按钮直接发起，
+  // 关掉对话框就等于放弃这次操作。
+  [purgeReadDialog, purgeAllDialog].forEach(function (dialogEl) {
+    if (!dialogEl) return;
+    dialogEl.addEventListener("click", function (event) {
+      if (event.target === dialogEl) closePurgeDialog(dialogEl);
+    });
+  });
 
   /* ---------- 外观：浅色 / 深色 / 跟随系统 ---------- */
 

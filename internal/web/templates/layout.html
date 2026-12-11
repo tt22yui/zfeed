@@ -44,6 +44,24 @@
 </div>
 
 {{template "add-feed-dialog" .}}
+
+{{/* 右键菜单容器。放在这里（与 toast 同级、body 末尾）而不是被右键的区域内部：
+     左栏每 60s 被 refreshSidebar 用 innerHTML 整块替换，列表在刷新与翻页时也会重建，
+     放在里面会被一起换掉。定位与显隐全交给 app.js（position: fixed + 运行时坐标），
+     模板只给结构；两个菜单共用 .ctx-menu 的样式，不各写一套。 */}}
+<div class="ctx-menu" id="feed-ctx-menu" hidden>
+  <button type="button" class="ctx-item" data-action="ctx-mark-read">全部标为已读</button>
+</div>
+
+{{/* 中间栏文章列表的右键菜单。与左栏那个并列而不是共用一个容器：
+     两个菜单的可见项不同，各占一个容器，显示哪一个是 app.js 的事。 */}}
+<div class="ctx-menu" id="list-ctx-menu" hidden>
+  <button type="button" class="ctx-item" data-action="ctx-refresh-list">刷新</button>
+</div>
+
+{{/* 自动填充守卫要早于页面脚本：它在 focus 之前就把 readonly 布好。
+     两者都 defer，按顺序执行，autofill 先跑。 */}}
+<script src="/static/autofill.js" defer></script>
 <script src="/static/app.js" defer></script>
 </body>
 </html>{{end}}

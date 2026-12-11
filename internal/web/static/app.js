@@ -2,14 +2,21 @@
 //
 // 只做这几件事：
 // 1. 添加订阅（POST /api/feeds）
-// 2. 点列表项 → 拉 /partials/reader/{id} 替换阅读区
+// 2. 点列表项 → 拉 /partials/reader/{id} 替换阅读区，并静默把这篇标为已读
 // 3. 滚到底 → 拉 /partials/entries 追加下一页
 // 4. 左栏未读数每 60s 轮询刷新
 // 5. 窄屏导航抽屉与轻提示
 // 6. 阅读区工具条：已读 / 星标 / 全文抓取（PATCH、POST /api/entries/…）
-// 7. 正文滚过 70% 且停留 2s → 静默标已读（可用 localStorage 关掉）
+// 7. 打开「只给了摘要」的文章时自动抓一次全文（可用 localStorage 关掉）
 // 8. 左栏 favicon 加载失败时回落到首字母块
 // 9. 左栏「全部已读」：按源、按分组（POST /api/entries/mark-read）
+// 10. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
+//
+// 已读机制（2026-12-11 定稿）：**打开即已读，没有开关**。
+// 之前那套「正文滚过 70% 且停留 2s 才算读过」已整套删除：它要求用户停在底部，
+// 短文章与「打开扫一眼就走了」的阅读方式都对不上，还给前端留了一个定时器 +
+// 滚动监听 + 一次性标记的状态机。现在唯一的判定就是「点开了这篇」。
+// 代价是「点错一篇也会标已读」，靠工具条的「未读」一键改回来即可。
 //
 // 列表项与正文的 HTML 只存在于服务端模板里，这里不拼任何内容结构。
 // 唯一的例外是标签文案（textContent）与一个角标 <span> 的增删——
@@ -140,11 +147,18 @@
   }
 
   // 重新渲染第一页：清空列表后把哨兵重建到末尾，再重新观察。
+  //
+  // 「500」与「真空列表」必须分开处理：非 2xx 时直接 throw 落到下面的 catch，
+  // DOM 一个字符都不动（只弹提示）；只有 200 + 空 body 才是「这个视图确实没有文章」，
+  // 那种合法状态才清空列表。之前用 `res.ok ? res.text() : ""` 把两者折成同一个
+  // 空串，一次 500 就会把屏幕上的文章全抹掉、还没有任何提示 —— 数据没丢，
+  // 但用户会以为文章全没了。
   function refreshList() {
     if (!list) return;
     fetch("/partials/entries?" + listQuery(""))
       .then(function (res) {
-        return res.ok ? res.text() : "";
+        if (!res.ok) throw new Error("refresh failed");
+        return res.text();
       })
       .then(function (html) {
         list.innerHTML = html && html.trim() ? html : "";
@@ -176,9 +190,11 @@
         reader.scrollTop = 0;
         body.classList.add("is-reading");
         syncArticleTools();
-        // 必须在 is-reading 之后：窄屏下 .reader 在收起时是 display:none，
-        // 先量高度会拿到 0，短文章的「停留 2s 即算读完」就永远起不来。
-        armAutoRead();
+        // 打开即已读：必须在 syncArticleTools 之后，让按钮标签跟着新状态走。
+        markOpenedAsRead(id);
+        // 自动抓全文与已读是两件独立的事：前者往库里补正文，后者改一个状态位。
+        // 两个请求都异步，这里的先后只决定发起顺序，谁也不等谁。
+        armAutoFullText();
       })
       .catch(function (err) {
         toast(err.message || "文章读取失败");
@@ -275,7 +291,12 @@
 
   // 用服务端返回的真值回写 DOM。不做乐观更新：
   // 点击到响应之间只有几十毫秒，先改再回滚只会让状态更难对上。
-  function applyEntryFlags(id, patch) {
+  //
+  // opts.keepInList 为真时**不**把这一项从筛选列表里摘掉。唯一的使用者是
+  // 「打开即已读」：在「未读」视图里点开一篇，如果立刻把它从列表里删掉，
+  // 用户右手刚点完，左手那一条就没了，连标题都来不及看清。这里只更新它的
+  // is-unread class（视觉上从加粗变常规）与左栏未读数，行留到下次刷新才消失。
+  function applyEntryFlags(id, patch, opts) {
     var article = articleEl();
     if (article && article.getAttribute("data-entry-id") === String(id)) {
       if (typeof patch.isRead === "boolean") article.classList.toggle("is-read", patch.isRead);
@@ -287,6 +308,7 @@
     if (li && typeof patch.isRead === "boolean") li.classList.toggle("is-unread", !patch.isRead);
 
     setFeedBadge(patch.feedId, patch.unreadCount);
+    if (opts && opts.keepInList) return;
     dropFromFilteredList(id, patch);
   }
 
@@ -295,39 +317,55 @@
   // 为什么改完还要再拉一次 /partials/sidebar：左栏「全部 / 未读 / 星标」三个
   // 总数只有服务端算得准（裁旧是物理删除，前端自己加减一会跟库里的真值漂移）。
   // 一个请求换整块，比在这里手算三个数可靠。
-  function patchEntry(id, payload) {
+  function patchEntry(id, payload, opts) {
     return apiJSON("PATCH", "/api/entries/" + encodeURIComponent(id), payload).then(function (data) {
-      applyEntryFlags(id, {
-        isRead: data && typeof data.isRead === "boolean" ? data.isRead : undefined,
-        isStarred: data && typeof data.isStarred === "boolean" ? data.isStarred : undefined,
-        feedId: data && data.feedId ? data.feedId : 0,
-        unreadCount: data && typeof data.unreadCount === "number" ? data.unreadCount : undefined
-      });
+      applyEntryFlags(
+        id,
+        {
+          isRead: data && typeof data.isRead === "boolean" ? data.isRead : undefined,
+          isStarred: data && typeof data.isStarred === "boolean" ? data.isStarred : undefined,
+          feedId: data && data.feedId ? data.feedId : 0,
+          unreadCount: data && typeof data.unreadCount === "number" ? data.unreadCount : undefined
+        },
+        opts
+      );
       refreshSidebar();
       return data;
     });
   }
 
+  // 打开文章即标已读。
+  //
+  // 已经是已读的直接返回（绝大多数重新打开的文章走这里，省一次 PATCH）。
+  // 失败只在 console 留痕、不弹 toast：打开一篇文章是我们的默认动作，
+  // 后台补一个状态位失败不该用提示条打断阅读 —— 用户没做错任何事。
+  //
+  // keepInList 的理由见 applyEntryFlags：列表项要留到下次刷新。
+  function markOpenedAsRead(id) {
+    if (!id) return;
+    var article = articleEl();
+    if (!article || article.getAttribute("data-entry-id") !== String(id)) return;
+    if (article.classList.contains("is-read")) return;
+
+    patchEntry(id, { isRead: true }, { keepInList: true }).catch(function (err) {
+      if (window.console && window.console.warn) {
+        window.console.warn("打开即已读失败：", err && err.message ? err.message : err);
+      }
+    });
+  }
+
+  // 手动点工具条的「已读 / 未读」。与「打开即已读」分开写：
+  // 这条是用户的显式动作，失败必须让他知道（toast），且要按当前视图规则摘行
+  // （未读视图里标已读，这一行就该消失）。
   function toggleRead() {
     var id = articleID();
     var article = articleEl();
     if (!id || !article) return;
 
     var next = !article.classList.contains("is-read");
-    // 手动改过状态后要和自动已读对齐：
-    //   - 标成已读：done 置真，滚动自动已读别再补一刀（用户已经表达过意图）；
-    //   - 标回未读：把 done 放开并重新评估，用户又读到底时该重新计时。
-    autoRead.done = next;
-
-    patchEntry(id, { isRead: next })
-      .then(function () {
-        if (!next) evaluateAutoRead();
-      })
-      .catch(function (err) {
-        // 请求失败时本地没改任何状态，把 done 还原成文章真实状态。
-        autoRead.done = article.classList.contains("is-read");
-        toast(err.message || "标记已读失败");
-      });
+    patchEntry(id, { isRead: next }).catch(function (err) {
+      toast(err.message || "标记已读失败");
+    });
   }
 
   function toggleStar() {
@@ -345,13 +383,24 @@
   // 否则 csrfGuard 直接 403 csrf_content_type（见 internal/server/middleware.go）。
   //
   // 失败一个字都不动：源给的摘要必须继续可读（PLAN §2 #8「失败回落到原始摘要」）。
-  function fetchContent(button) {
+  //
+  // silent 是给「自动展开」用的：那条路径每打开一篇就跑一次，成功与失败都提示
+  // 会变成连篇打扰，所以静默模式只在 console 里留痕。手动点按钮仍走原来的提示。
+  function fetchContent(button, silent) {
     var id = articleID();
-    if (!id || !button) return;
+    if (!id || !button) return Promise.resolve();
+
+    // 抓取期间用户可能已经点开另一篇：那时 reader 里换成了别人的 DOM，
+    // 把这一篇的正文插进去就等于给新文章贴旧内容。所有回写前都要核对 id。
+    function stillCurrent() {
+      return articleID() === String(id);
+    }
 
     button.disabled = true;
-    apiJSON("POST", "/api/entries/" + encodeURIComponent(id) + "/fetch-content", {})
+    return apiJSON("POST", "/api/entries/" + encodeURIComponent(id) + "/fetch-content", {})
       .then(function (data) {
+        if (!stillCurrent()) return;
+
         var content = data && typeof data.content === "string" ? data.content : "";
         if (content) replaceArticleBody(content);
 
@@ -359,10 +408,22 @@
         button.setAttribute("aria-disabled", "true");
         button.setAttribute("title", "已抓取全文");
         setLabel(button, "已抓取全文");
+        // 抓到了就不再自动触发：数据属性是前端判断依据，删掉它比留一个 true 更明确。
+        var article = articleEl();
+        if (article) article.removeAttribute("data-auto-fulltext");
         // disabled 保持为真：抓过的文章再点一次只会白跑一趟。
-        toast(data && data.cached ? "使用已缓存的全文" : "已抓取全文");
+        if (!silent) toast(data && data.cached ? "使用已缓存的全文" : "已抓取全文");
       })
       .catch(function (err) {
+        if (!stillCurrent()) return;
+        // 静默模式失败也不弹提示：摘要还在，用户没有损失，不需要为后台行为分心。
+        if (silent) {
+          if (window.console && window.console.warn) {
+            window.console.warn("自动展开全文失败：", err && err.message ? err.message : err);
+          }
+          button.disabled = false;
+          return;
+        }
         button.disabled = false;
         toast(err.message || "抓取全文失败");
       });
@@ -375,99 +436,50 @@
     if (!bodyEl) return;
     bodyEl.textContent = "";
     bodyEl.insertAdjacentHTML("afterbegin", content);
-    // 正文变长了，滚动进度得重新评估（短文章变长后可能不再算「读完」）。
-    evaluateAutoRead();
   }
 
-  /* ---------- 滚动自动已读（PLAN §2 #9） ---------- */
+  /* ---------- 打开文章时自动展开全文（PLAN §2 #8） ---------- */
 
-  // 开关存 localStorage：它控制的是「这台浏览器要不要额外发一个 PATCH」，
-  // 属于客户端行为而不是账号级配置，跨设备不一致可以接受，
-  // 也避免为一比特新增一套 settings 读写 API（设置页同一把键，见 settings.js）。
-  // 只在关闭时写 "off"，键不存在（或读不到）一律当开。
-  var AUTO_READ_KEY = "zfeed.autoRead";
-  var AUTO_READ_RATIO = 0.7;
-  var AUTO_READ_DWELL = 2000;
+  // 与「打开即已读」同构：开关只决定「这台浏览器要不要多发一个 POST」，
+  // 属于客户端行为，因此进 localStorage 而不是库；只在关闭时写 "off"。
+  // 与 settings.js 的 AUTO_FULLTEXT_KEY 必须一致（设置页同一把键）。
+  var AUTO_FULLTEXT_KEY = "zfeed.autoFullText";
 
-  // 每篇文章只触发一次：done 一旦置真就不再发请求，换文章时整体重置。
-  var autoRead = { id: "", timer: 0, done: false };
-
-  function autoReadEnabled() {
+  // 这里刻意**不存**任何「这篇已经抓过」的状态。
+  //
+  // 曾经有过 autoFullText = { id, done } 两个字段，但 done 在发请求的同一行就被置真、
+  // 唯一的读取点是「换文章时整体重置」，等于一个永远为真的假闸门 —— 它写了但从没起过
+  // 作用，读代码的人却会以为重复打开不会重复请求。现在按事实来：
+  //   - 判定「这篇值不值得抓」全在服务端（needsAutoFullText → data-auto-fulltext），
+  //     前端没有第二份判断，也就不需要记住判过了什么；
+  //   - armAutoFullText 只在 openEntry 里调用一次，没有重复触发的路径；
+  //   - 重开同一篇时后端已有缓存正文（entries.content），fetch-content 直接回
+  //     cached:true，不会真的再抓一遍原站 —— 去重是后端的职责，不该在前端再抄一份。
+  function autoFullTextEnabled() {
     try {
-      return window.localStorage.getItem(AUTO_READ_KEY) !== "off";
+      return window.localStorage.getItem(AUTO_FULLTEXT_KEY) !== "off";
     } catch (e) {
       return true; // 隐私模式下读不到，按默认（开）处理
     }
   }
 
-  // 阅读进度 0~1。滚动容器是 #reader 本身（app.css 里 .reader 才有 overflow-y），
-  // 不是 window；短到滚不动的文章直接算 100%，否则它永远触发不了。
-  function readProgress() {
-    if (!reader || !reader.clientHeight) return 0; // 窄屏收起时不算读过
-    var span = reader.scrollHeight - reader.clientHeight;
-    if (span <= 4) return 1;
-    var ratio = reader.scrollTop / span;
-    return ratio > 1 ? 1 : ratio;
-  }
-
-  function stopAutoReadTimer() {
-    if (autoRead.timer) window.clearTimeout(autoRead.timer);
-    autoRead.timer = 0;
-  }
-
-  function resetAutoRead() {
-    stopAutoReadTimer();
-    autoRead.id = "";
-    autoRead.done = false;
-  }
-
-  // 换文章时调用：已读的文章没什么要做的，短文章当场把定时器起起来
-  // （这类文章根本不会产生 scroll 事件）。
-  function armAutoRead() {
-    resetAutoRead();
-    var id = articleID();
+  // 换文章后调用一次。服务端已经判定过「这篇值不值得抓」（needsAutoFullText：
+  // 没有缓存正文、有 http(s) 原文地址、摘要短或写着「阅读全文」），这里只按它给的
+  // 数据属性走，不重复判断一遍摘要长短 —— 判定逻辑只该有一份。
+  //
+  // 按钮 disabled 时要跳过：那表示这篇已经有正文了（模板按 Entry.Content 禁用）。
+  function armAutoFullText() {
     var article = articleEl();
-    if (!id || !article) return;
+    var id = articleID();
+    if (!article || !id || !autoFullTextEnabled()) return;
+    if (article.getAttribute("data-auto-fulltext") !== "1") return;
 
-    autoRead.id = id;
-    if (article.classList.contains("is-read")) {
-      autoRead.done = true;
-      return;
-    }
-    evaluateAutoRead();
-  }
+    var button = article.querySelector('[data-action="fetch-content"]');
+    if (!button || button.disabled) return;
 
-  function evaluateAutoRead() {
-    if (!autoRead.id || autoRead.done) return;
-
-    // 比例掉回阈值以下就取消：必须是「停在底部」而不是「路过底部」。
-    if (!autoReadEnabled() || readProgress() < AUTO_READ_RATIO) {
-      stopAutoReadTimer();
-      return;
-    }
-    if (autoRead.timer) return;
-    autoRead.timer = window.setTimeout(fireAutoRead, AUTO_READ_DWELL);
-  }
-
-  function fireAutoRead() {
-    autoRead.timer = 0;
-    if (autoRead.done || !autoRead.id) return;
-    // 定时器到期前可能已经滚回去了，再确认一次。
-    if (!autoReadEnabled() || readProgress() < AUTO_READ_RATIO) return;
-
-    autoRead.done = true; // 只发一次；失败也不重试，别反复打扰
-    var id = autoRead.id;
-    patchEntry(id, { isRead: true }).catch(function () {
-      // 静默失败：这是后台行为，不该用 toast 打断阅读。
-    });
-  }
-
-  if (reader) {
-    // 直接算，不再用 requestAnimationFrame 攒帧：scroll 事件本身就是按帧合并的，
-    // 而 rAF 在没有合成器帧的环境（后台标签、部分 headless）里根本不回调，
-    // 那会让「滚到底自动已读」静默失效。这里只读三个布局属性，没有写操作，
-    // 不会触发强制重排。
-    reader.addEventListener("scroll", evaluateAutoRead);
+    // 静默模式：成功不弹「已抓取全文」，失败只在 console 留痕。
+    // 否则每打开一篇带导语的文章都要弹一次，正读着正文时非常吵。
+    fetchContent(button, true);
   }
 
   /* ---------- 左栏 favicon 回落 ---------- */
@@ -550,13 +562,16 @@
   //
   // 成功后无条件刷左栏（未读数变了），列表只在正在看这个范围时才重取：
   // 别的地方标已读不该把用户的滚动位置与已加载的分页重置掉。
+  //
+  // 返回 Promise 是给右键菜单用的：那个入口不在 #sidebar 里，不会被
+  // refreshSidebar 的重建顺手换掉，只能自己放开 disabled。
   function markAllRead(trigger, payload) {
     var scope = payload.feedId ? payload.feedId : payload.folderId;
-    if (!isFinite(scope) || scope <= 0 || Math.floor(scope) !== scope) return;
-    if (trigger.disabled) return;
+    if (!isFinite(scope) || scope <= 0 || Math.floor(scope) !== scope) return Promise.resolve();
+    if (trigger.disabled) return Promise.resolve();
 
     trigger.disabled = true;
-    apiJSON("POST", "/api/entries/mark-read", payload)
+    return apiJSON("POST", "/api/entries/mark-read", payload)
       .then(function (data) {
         var updated = data && typeof data.updated === "number" ? data.updated : 0;
         toast(updated > 0 ? "已标记 " + updated + " 篇为已读" : "没有未读文章");
@@ -567,6 +582,7 @@
         toast(err.message || "标记已读失败");
         // 失败时这一行没变，按钮要能再点一次。
         trigger.disabled = false;
+        throw err;
       });
     // 成功路径不再放开按钮：refreshSidebar 会把整块 #sidebar 换成新的 HTML，
     // 这个按钮节点连着自己的 disabled 一起被丢掉，新渲染的按钮本来就是可点的。
@@ -584,7 +600,9 @@
     } else {
       dialog.setAttribute("open", "");
     }
-    var input = dialog.querySelector("input[name=url]");
+    // 用 id 定位而不是 name：这个输入框的 name 被刻意改成非语义名
+    // （zfeed-feed-url）来降低浏览器自动填充的命中率，按 name 取会跟着一起变。
+    var input = dialog.querySelector("#feed-url");
     if (input) input.focus();
   }
 
@@ -608,7 +626,7 @@
   if (form) {
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      var input = form.querySelector("input[name=url]");
+      var input = form.querySelector("#feed-url");
       var value = (input && input.value ? input.value : "").trim();
       if (!value) return;
 
@@ -670,8 +688,8 @@
         break;
       case "close-reader":
         body.classList.remove("is-reading");
-        // 收起阅读区时把自动已读的状态清掉：定时器不该在看不见的文章上跑。
-        resetAutoRead();
+        // 这里不需要做任何清理：自动全文是一次性的（openEntry 里发完就不再挂着），
+        // 「打开即已读」同理 —— 收起阅读区只改视觉状态。
         break;
       case "toggle-read":
         toggleRead();
@@ -688,10 +706,39 @@
       // 它俩的 data-action 与下面几个既有动作不重名，也不会落进
       // 「#entry-list [data-entry-id]」那条更早的分支（侧栏没有 data-entry-id）。
       case "mark-feed-read":
-        markAllRead(trigger, { feedId: Number(trigger.dataset.feedId || "") });
+        // 行内按钮的 disabled 靠 refreshSidebar 重建节点复位，失败路径则要自己放开
+        // （markAllRead 里已经放了）。这里接一个空 catch 只为吞掉返回的 rejected
+        // Promise：markAllRead 必须 rethrow 才能让右键菜单那个入口知道失败，
+        // 而这两处的失败已经 toast 过了，不接就会变成 unhandled rejection。
+        markAllRead(trigger, { feedId: Number(trigger.dataset.feedId || "") }).catch(function () {});
         break;
       case "mark-folder-read":
-        markAllRead(trigger, { folderId: Number(trigger.dataset.folderId || "") });
+        markAllRead(trigger, { folderId: Number(trigger.dataset.folderId || "") }).catch(function () {});
+        break;
+      // 右键菜单里的「全部标为已读」。它与行尾勾按钮走的是同一个 markAllRead，
+      // 没有第二份请求逻辑。菜单节点不在 #sidebar 里、不会被 refreshSidebar
+      // 整块换掉，所以这里要自己把 disabled 放开（行内按钮靠重建节点复位）。
+      case "ctx-mark-read":
+        var ctxID = ctxFeedID;
+        hideCtxMenu();
+        if (ctxID > 0) {
+          markAllRead(trigger, { feedId: ctxID }).then(
+            function () {
+              trigger.disabled = false;
+            },
+            function () {
+              trigger.disabled = false;
+            }
+          );
+        }
+        break;
+      // 中间栏列表的右键「刷新」：直接复用 refreshList()，没有第二份请求逻辑。
+      // 成功不给 toast —— 列表整块重渲染本身就是反馈（真没变化时也说明就是最新）；
+      // 失败由 refreshList 内部统一 toast("刷新列表失败")，这里不重复提示。
+      // 只重取第一页，不动当前筛选与阅读区：右键不该顺手改掉用户正在看的东西。
+      case "ctx-refresh-list":
+        hideCtxMenu();
+        refreshList();
         break;
       case "refresh-all":
         toast("正在刷新全部订阅源…");
@@ -710,6 +757,100 @@
     }
   });
 
+  /* ---------- 右键菜单（左栏订阅源 / 中间栏文章列表） ---------- */
+
+  // 为什么挂在 document 而不是被右键的节点上：#sidebar 每 60s 被 refreshSidebar
+  // 用 innerHTML 整块换掉，#entry-list 在刷新与翻页时也会重建，挂在行内的监听器
+  // 会随节点一起消失；只有 document 不受 innerHTML 影响。命中判定用 closest 往上找。
+  //
+  // 不做移动端长按：左栏行尾已有「全部标为已读」勾按钮；列表的「刷新」在移动端
+  // 用浏览器自带的下拉刷新整页重载即可（同一份数据，只是连左栏一起重取一次）。
+  // 长按要自己实现计时 + 移动取消 + 与滚动手势抢事件，属于重复入口、收益很低。
+  // 两个菜单共用这一段取舍。
+  var feedMenu = document.getElementById("feed-ctx-menu");
+  var listMenu = document.getElementById("list-ctx-menu");
+
+  // 左栏菜单当前指向的源 id。侧栏重建 DOM 不影响它 —— 它是纯数字，不引用节点。
+  var ctxFeedID = 0;
+
+  // 两个菜单只有一个会显示，所以一个 hide 管两个：不清干净就会留下幽灵菜单。
+  function hideCtxMenu() {
+    if (feedMenu) feedMenu.hidden = true;
+    if (listMenu) listMenu.hidden = true;
+    ctxFeedID = 0;
+  }
+
+  // 把菜单摆到 (x, y)：只负责定位，不管显隐与「记哪个源」——
+  // 两个菜单的定位规则完全一样，抽出来避免抄第二份边界计算。
+  function placeCtxMenu(menu, x, y) {
+    if (!menu) return;
+
+    var margin = 8;
+    // 先显示再量尺寸：hidden 时 offsetWidth/Height 都是 0，量不出真实边框盒。
+    // 直接量 getBoundingClientRect 而不是预估宽度，文案改长了也不会错位。
+    var rect = menu.getBoundingClientRect();
+    var left = x;
+    var top = y;
+    // 视口边界翻转：贴近右/下边缘时改成向左/向上展开，避免菜单被截掉一半。
+    if (left + rect.width + margin > window.innerWidth) left = Math.max(margin, x - rect.width);
+    if (top + rect.height + margin > window.innerHeight) top = Math.max(margin, y - rect.height);
+
+    // 用 style 属性而不是 class 定位：坐标是运行时的任意值，class 表达不了。
+    // CSP style-src 'self' 只拦 <style> 与 style="" 属性解析，
+    // CSSOM 直接赋属性（theme.js 也在用）不受影响。
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+  }
+
+  // 显示 menu 并关掉另一个。先 hideCtxMenu 是对的：它清 ctxFeedID，
+  // 所以调用方要在它之后再把这次的目标 id 写回去。
+  function showCtxMenu(menu, x, y) {
+    if (!menu) return;
+    hideCtxMenu();
+    menu.hidden = false;
+    placeCtxMenu(menu, x, y);
+  }
+
+  document.addEventListener("contextmenu", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    // 优先级：左栏订阅源行 > 中间栏列表。两者结构上不重叠（侧栏不在 #entry-list 里，
+    // 列表行没有 .feed-item），但顺序写死更抗以后的结构变动。
+    var item = target.closest("#sidebar .feed-item");
+    if (item) {
+      var feedId = Number(item.getAttribute("data-feed-id") || "");
+      // 读歪的 data 属性不许有机会调用「按源已读」：id 必须是正整数。
+      if (!isFinite(feedId) || feedId <= 0 || Math.floor(feedId) !== feedId) {
+        hideCtxMenu();
+        return;
+      }
+      event.preventDefault();
+      showCtxMenu(feedMenu, event.clientX, event.clientY);
+      // 放在 showCtxMenu 之后：它内部的 hideCtxMenu 会先清空 ctxFeedID。
+      ctxFeedID = feedId;
+      return;
+    }
+
+    // 中间栏：列出条目、空列表的空白区、滚动条内边距都算 —— 用
+    // closest("#entry-list") 而不是 closest("li.item")，列表空的时候右键才有菜单。
+    if (target.closest("#entry-list")) {
+      event.preventDefault();
+      showCtxMenu(listMenu, event.clientX, event.clientY);
+      return;
+    }
+
+    // 右键别处：不接管浏览器原生菜单，但把我们这个关掉，避免它留在屏幕上。
+    hideCtxMenu();
+  });
+
+  // 点任意位置、滚动（含 #entry-list 自己的滚动容器，所以用捕获）、
+  // 窗口尺寸变化都要收起菜单。单独注册一个监听器而不塞进主委托：
+  // 主委托在「点列表项」等分支里会提前 return，漏掉关闭就会留一个幽灵菜单。
+  document.addEventListener("click", hideCtxMenu);
+  window.addEventListener("scroll", hideCtxMenu, true);
+  window.addEventListener("resize", hideCtxMenu);
+
   /* ---------- 窄屏抽屉 ---------- */
 
   function openSidebar() {
@@ -723,8 +864,8 @@
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") {
       closeSidebar();
+      hideCtxMenu();
       body.classList.remove("is-reading");
-      resetAutoRead();
     }
   });
 

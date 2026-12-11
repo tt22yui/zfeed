@@ -5,8 +5,14 @@
     <p class="sheet-text">粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。</p>
     <form id="add-feed-form" autocomplete="off">
       <label class="visually-hidden" for="feed-url">订阅地址</label>
-      <input class="field" id="feed-url" name="url" type="text" inputmode="url"
-             placeholder="https://example.com" spellcheck="false" required>
+      {{/* name 刻意不用 url / email 这类语义名：Chrome 的自动填充会按 name 猜字段，
+           改成 zfeed-feed-url 之后它认不出来，再配合 readonly 守卫（autofill.js）
+           与那组 autocomplete/autocapitalize 属性，才勉强按得住。
+           注意模板里不要再靠 name 取这个输入框，用 id（app.js 已改成 #feed-url）。 */}}
+      <input class="field" id="feed-url" name="zfeed-feed-url" type="text" inputmode="url"
+             placeholder="https://example.com" required
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             readonly data-no-autofill>
       <div class="sheet-actions">
         <button class="btn-ghost" type="button" data-action="close-dialog">取消</button>
         <button class="btn-primary" type="submit">添加</button>

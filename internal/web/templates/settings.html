@@ -49,7 +49,8 @@
               <label class="visually-hidden" for="folder-name-{{.Folder.ID}}">分组名称</label>
               <input class="feeds-input feeds-input-title" id="folder-name-{{.Folder.ID}}" type="text"
                      value="{{.Folder.Name}}" data-field="folder-name" maxlength="64"
-                     autocomplete="off" spellcheck="false">
+                     autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                     readonly data-no-autofill>
             </td>
             <td class="feeds-cell-num">{{.Folder.FeedCount}}</td>
             <td class="feeds-cell-num">
@@ -73,7 +74,9 @@
     <div class="folder-create">
       <label class="visually-hidden" for="folder-new-name">新分组名称</label>
       <input class="feeds-input folder-new-name" id="folder-new-name" type="text" maxlength="64"
-             placeholder="新分组名称" autocomplete="off" spellcheck="false">
+             placeholder="新分组名称"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             readonly data-no-autofill>
       <button class="folder-create-btn" type="button" data-action="folder-create">新建</button>
     </div>
   </section>
@@ -111,7 +114,9 @@
             <td class="feeds-cell-title">
               <label class="visually-hidden" for="feed-title-{{.ID}}">标题</label>
               <input class="feeds-input feeds-input-title" id="feed-title-{{.ID}}" type="text"
-                     value="{{.Title}}" data-field="title" autocomplete="off" spellcheck="false">
+                     value="{{.Title}}" data-field="title"
+                     autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                     readonly data-no-autofill>
             </td>
             <td class="feeds-cell-url">
               <a class="feeds-url" href="{{.URL}}" target="_blank" rel="noopener noreferrer"
@@ -133,7 +138,9 @@
                 <label class="visually-hidden" for="feed-interval-{{.ID}}">抓取间隔（分钟）</label>
                 <input class="feeds-input feeds-input-num" id="feed-interval-{{.ID}}" type="number"
                        inputmode="numeric" min="5" max="1440" step="1"
-                       value="{{.IntervalMin}}" data-field="intervalMin">
+                       value="{{.IntervalMin}}" data-field="intervalMin"
+                       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                       readonly data-no-autofill>
                 <span class="feeds-unit">分钟</span>
               </span>
             </td>
@@ -142,7 +149,9 @@
                 <label class="visually-hidden" for="feed-max-{{.ID}}">缓存上限（篇）</label>
                 <input class="feeds-input feeds-input-num" id="feed-max-{{.ID}}" type="number"
                        inputmode="numeric" min="50" max="5000" step="1"
-                       value="{{.MaxEntries}}" data-field="maxEntries">
+                       value="{{.MaxEntries}}" data-field="maxEntries"
+                       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                       readonly data-no-autofill>
                 <span class="feeds-unit">篇</span>
               </span>
             </td>
@@ -176,16 +185,25 @@
   </section>
 
   {{/* 阅读偏好：勾选状态由 settings.js 从 localStorage 读出来回填，
-         服务端不参与——这个开关只影响「这台浏览器要不要多发一个 PATCH」，
+         服务端不参与——这两个开关只影响「这台浏览器要不要多发一个请求 / 要不要显示图片」，
          不落库（理由见 settings.js 顶部注释）。默认勾选，与 JS 缺省一致：
-         JS 未加载时复选框是 checked，跟实际行为（默认开）不会打架。 */}}
+         JS 未加载时复选框是 checked，跟实际行为（默认开）不会打架。
+         无图模式则相反：默认关，所以模板里**不带** checked。 */}}
   <section class="panel">
     <h2 class="panel-title">阅读</h2>
     <div class="pref-row">
-      <input class="pref-check" id="pref-auto-read" type="checkbox" checked data-pref="autoRead">
+      <input class="pref-check" id="pref-auto-fulltext" type="checkbox" checked data-pref="autoFullText">
       <div>
-        <label class="pref-label" for="pref-auto-read">正文滚到底自动标已读</label>
-        <p class="pref-hint">正文滚过 70% 并停留 2 秒即标为已读；短到滚不动的文章按打开后停留 2 秒计。开关只存在这台浏览器，不写数据库。</p>
+        <label class="pref-label" for="pref-auto-fulltext">打开文章时自动展开全文</label>
+        <p class="pref-hint">源只给摘要时本地抓取原文并缓存，失败保留摘要。开关只存在这台浏览器。</p>
+      </div>
+    </div>
+    <div class="pref-row pref-row-next">
+      {{/* 默认关，所以这里不写 checked：JS 未加载时复选框是空的，与默认行为一致。 */}}
+      <input class="pref-check" id="pref-no-images" type="checkbox" data-pref="noImages">
+      <div>
+        <label class="pref-label" for="pref-no-images">无图模式</label>
+        <p class="pref-hint">正文图片与列表缩略图都不显示。只在当前浏览器生效。</p>
       </div>
     </div>
   </section>
@@ -204,7 +222,12 @@
     <p class="pref-hint">选「跟随系统」时，系统切换深浅色会实时跟着变；选浅色或深色则固定不变。选择只存在这台浏览器，不写数据库。</p>
   </section>
 
-  <section class="panel">
+  {{/* 存储：只读的数字明细 + 两个「手动清理」按钮。
+       数字来自服务端聚合（.Stats 每次都实时查库），data-* 上的两个数量是给
+       二次确认文案用的「将删除 N 篇」——它们与后端 PurgeEntries 的删除口径
+       完全一致（清理已读会保留星标），所以确认框承诺的数量不会跟真删的对不上。
+       两个操作都不可撤销，所以各配一个原生 dialog 二次确认，不做 window.confirm。 */}}
+  <section class="panel" id="storage">
     <h2 class="panel-title">存储</h2>
     <dl class="kv">
       <div class="kv-row"><dt>数据库</dt><dd class="mono">{{.DBPath}}</dd></div>
@@ -212,13 +235,39 @@
       <div class="kv-row"><dt>分组</dt><dd>{{.Counts.Folders}} 个</dd></div>
       <div class="kv-row"><dt>文章</dt><dd>{{.Counts.Total}} 篇</dd></div>
     </dl>
+
+    <div class="purge-row">
+      <button class="feeds-action" type="button" data-action="purge-read"
+              data-purge-count="{{.Stats.PurgeRead}}">清理已读</button>
+      <button class="feeds-action feeds-action-danger" type="button" data-action="purge-all"
+              data-purge-count="{{.Stats.All}}">清空全部</button>
+    </div>
+    <p class="pref-hint">
+      清理已读保留星标；清空全部含星标；订阅源与分组不受影响；不可撤销。
+      删完会顺带回收数据库文件里已释放的空间。
+    </p>
   </section>
 
-  <section class="panel">
-    <h2 class="panel-title">待接入</h2>
-    <ul class="todo">
-      <li>OPML 导入 / 导出</li>
-    </ul>
+  {{/* 导入 / 导出：导出是纯 GET 下载，不需要 JS（用 <a href download>）；
+       导入走 POST /api/opml，文件由 settings.js 用 FileReader 读成文本再上传，
+       这样后端只需要一个 JSON 入口（csrfGuard 只放行 application/json）。 */}}
+  <section class="panel" id="opml">
+    <h2 class="panel-title">订阅导入 / 导出</h2>
+    <p class="pref-hint">导出是标准 OPML 2.0，分组会保留成嵌套的 outline，可直接导入其它阅读器。导入只新增，不改也不删现有订阅源。</p>
+
+    <div class="opml-row">
+      <a class="feeds-action opml-export" href="/api/opml" download>导出 OPML</a>
+
+      <label class="visually-hidden" for="opml-file">选择 OPML 文件</label>
+      <input class="feeds-input opml-file" id="opml-file" type="file"
+             accept=".opml,.xml,text/xml,application/xml">
+      <button class="folder-create-btn" type="button" data-action="import-opml">导入</button>
+    </div>
+
+    <p class="pref-hint">
+      文件上限 5MB、最多 2000 个源；重复地址计入「跳过」，解析不出地址的计入「失败」，都不中断整次导入。
+      导入进来的源不会立刻抓取，一分钟内由调度器接手，所以首篇文章会稍后才出现。
+    </p>
   </section>
 
   <footer class="settings-foot">
@@ -253,7 +302,36 @@
   </div>
 </dialog>
 
+{{/* 两个「手动清理」的确认框。与删源 / 删分组那两个一样用原生 dialog：
+   免费拿到 Esc 关闭与焦点陷阱，也与全站观感一致。
+   文案里的 N 由 settings.js 按按钮上的 data-purge-count 填（`将删除 N 篇`）；
+   服务端已渲染一句默认文案，JS 未加载时也能看出后果（那时按钮点了也没反应，
+   因为清理必须走 fetch）。 */}}
+<dialog id="purge-read-dialog" aria-labelledby="purge-read-title">
+  <div class="sheet">
+    <h2 class="sheet-title" id="purge-read-title">清理已读文章</h2>
+    <p class="sheet-text" id="purge-read-text">将删除已读文章，星标文章会保留。此操作不可撤销。</p>
+    <div class="sheet-actions">
+      <button class="btn-ghost" type="button" data-action="cancel-purge">取消</button>
+      <button class="btn-primary" type="button" data-action="confirm-purge-read">清理</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="purge-all-dialog" aria-labelledby="purge-all-title">
+  <div class="sheet">
+    <h2 class="sheet-title" id="purge-all-title">清空全部文章</h2>
+    <p class="sheet-text" id="purge-all-text">将删除全部文章，含星标与未读。订阅源与分组不受影响。此操作不可撤销。</p>
+    <div class="sheet-actions">
+      <button class="btn-ghost" type="button" data-action="cancel-purge">取消</button>
+      <button class="btn-primary btn-danger" type="button" data-action="confirm-purge-all">清空</button>
+    </div>
+  </div>
+</dialog>
+
 <div class="toast-wrap" id="toast-wrap" role="status" aria-live="polite"></div>
+{{/* 自动填充守卫要在设置脚本之前跑：先布好 readonly，再让 settings.js 接管交互。 */}}
+<script src="/static/autofill.js" defer></script>
 <script src="/static/settings.js" defer></script>
 </body>
 </html>{{end}}
