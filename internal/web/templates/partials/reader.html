@@ -8,9 +8,11 @@
 {{/* 状态一律用 class 表达（.article.is-read / .is-starred、按钮的 .is-on），
      不用 inline style、不用 inline onclick：CSP 是 style-src 'self' / script-src 'self'，
      内联样式与内联处理器都会被浏览器直接拦掉。
-     按钮文案在服务端就渲染成正确的初始态，JS 没加载时也能看出当前状态。 */}}
+     按钮文案在服务端就渲染成正确的初始态，JS 没加载时也能看出当前状态。
+     data-auto-fulltext 是给 app.js 的「这篇值得自动抓全文」信号：判定在服务端做
+     （needsAutoFullText），前端只按它和本地开关决定要不要发请求。 */}}
 <article class="article{{if .Entry.IsRead}} is-read{{end}}{{if .Entry.IsStarred}} is-starred{{end}}"
-         data-entry-id="{{.Entry.ID}}" data-feed-id="{{.Entry.FeedID}}">
+         data-entry-id="{{.Entry.ID}}" data-feed-id="{{.Entry.FeedID}}"{{if .AutoFullText}} data-auto-fulltext="1"{{end}}>
   <button class="article-back only-narrow" type="button" data-action="close-reader">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M15 5l-7 7 7 7"/>

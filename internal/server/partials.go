@@ -5,8 +5,11 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tt22yui/zfeed/internal/sanitize"
 	"github.com/tt22yui/zfeed/internal/store"
@@ -20,6 +23,10 @@ type readerView struct {
 	Body template.HTML
 	// HasBody 为假时模板显示「这个源没给正文」的提示。
 	HasBody bool
+	// AutoFullText 为真时渲染 data-auto-fulltext="1"，前端据此在打开文章后
+	// 自动抓一次全文（见 static/app.js 的 armAutoFullText）。
+	// 按钮与工具条不因它改变：抓取可能失败，按钮必须仍然可点。
+	AutoFullText bool
 }
 
 // handleEntriesFragment 返回列表片段：一批 li + 最后一条上的下一页游标。
@@ -121,8 +128,63 @@ func newReaderView(entry store.Entry) readerView {
 	}
 	clean := sanitize.HTML(raw)
 	return readerView{
-		Entry:   entry,
-		Body:    template.HTML(clean), //nolint:gosec // clean 必经 sanitize.HTML，全站唯一豁免点
-		HasBody: strings.TrimSpace(clean) != "",
+		Entry:        entry,
+		Body:         template.HTML(clean), //nolint:gosec // clean 必经 sanitize.HTML，全站唯一豁免点
+		HasBody:      strings.TrimSpace(clean) != "",
+		AutoFullText: needsAutoFullText(entry),
 	}
+}
+
+// autoFullTextSummaryRunes 是「摘要太短，明显只是导语」的阈值（按 rune 计）。
+const autoFullTextSummaryRunes = 1000
+
+// fullTextHintRe 认摘要里的「全文入口」文案。
+//
+// 很多源只给一段几百字的导语，末尾一句「阅读全文」指向原站 —— 这种摘要可能超过
+// 长度阈值却依然不是正文，文案是最可靠的信号。
+var fullTextHintRe = regexp.MustCompile(`(?i)(阅读全文|阅读原文|read more|continue reading|全文)`)
+
+// needsAutoFullText 判断打开这篇时是否值得自动抓一次全文（PLAN §2 #8）。
+//
+// 三条同时成立才抓：
+//  1. 还没有缓存正文（entries.content 为空）—— 抓过的文章再抓是白跑一趟；
+//  2. 原文地址是一个 http(s) 绝对地址 —— 没有地址、或地址是 file:/javascript:
+//     这类非网页 scheme 时，后端只会回 400，前端不该发这个请求；
+//  3. 摘要不可靠：纯文本不足 1000 字（含摘要为空），或明确写着「阅读全文」。
+//
+// 只做判断不发请求：自动抓取是前端行为（可在设置里关），服务端只负责告诉它
+// 「这篇值不值得抓」，这样判定逻辑只有一份、可单测。
+func needsAutoFullText(entry store.Entry) bool {
+	if strings.TrimSpace(entry.Content) != "" {
+		return false
+	}
+	if !isHTTPURL(entry.URL) {
+		return false
+	}
+	text := sanitize.PlainText(entry.Summary)
+	if utf8.RuneCountInString(text) < autoFullTextSummaryRunes {
+		return true
+	}
+	return fullTextHintRe.MatchString(text)
+}
+
+// isHTTPURL 判断 s 是不是一个 http(s) 绝对地址。
+//
+// entry.URL 入库时已经过归一化（internal/ingest 只收 http/https），这里再校验一次
+// 属于纵深防御：库里可能留着历史数据、或者被手工改坏的一行。为什么要较真 ——
+// 前端拿到 data-auto-fulltext 就会无条件发 POST，地址不是 http(s) 时后端必然回
+// 400 entry_url_invalid，等于每次打开这篇文章都白发一个注定失败的请求。
+//
+// 同时要求 Host 非空：`http://` 这种缺主机的残址同样抓不到东西，
+// 不该因为它有 scheme 就被当成可用地址。
+func isHTTPURL(s string) bool {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	return u.Host != ""
 }
