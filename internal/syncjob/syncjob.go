@@ -511,7 +511,7 @@ func (r *Runner) worker(ctx context.Context, queue <-chan store.Feed) {
 // runOne 抓一个源，并为失败补一条带真实调度状态的日志。
 //
 // 日志里刻意读回落库后的 error_count / next_fetch_at，而不是就地算：
-// 运维要能一眼看出「这源被退了 5 分钟还是 2 小时」，也要能分辨
+// 运维要能一眼看出「这源被退了 10 分钟还是 2 小时」，也要能分辨
 // 「同域拥塞延后 1 分钟」（error_count 不变）与「真失败」（error_count +1）。
 // 就地算的话，同域繁忙那条会被算成一个并不存在的失败。
 func (r *Runner) runOne(ctx context.Context, f store.Feed) {
@@ -659,7 +659,7 @@ func (r *Runner) recordFailure(ctx context.Context, f store.Feed, now time.Time,
 	next := nextFailure(now, f.IntervalMin, errCount)
 	reason := truncate(cause.Error(), maxErrLen)
 
-	// 失败必须留痕：运维只看得到日志，"这源被退了 5 分钟还是 2 小时"要能一眼看出来。
+	// 失败必须留痕：运维只看得到日志，"这源被退了 10 分钟还是 2 小时"要能一眼看出来。
 	r.log.Warn("抓取失败，已安排退避", "feed", f.ID, "host", hostOf(f.URL),
 		"error_count", errCount, "next_fetch_at", store.FormatTime(next), "err", reason)
 
