@@ -1,10 +1,6 @@
 package server
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
-	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -93,93 +89,6 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// gateCookieName 是令牌通过后种下的会话 cookie 名。
-const gateCookieName = "zfeed_gate"
-
-// gateCookieMaxAge 一年。局域网自托管场景下没人愿意隔几天重输一次令牌。
-const gateCookieMaxAge = 365 * 24 * 3600
-
-// tokenGate 实现 PLAN §6 的可选访问令牌（ZFEED_ACCESS_TOKEN）。
-//
-// 设计要点：
-//   - token 为空 → 直接放行。默认不设令牌、完全开放是产品基调，不能改。
-//   - /healthz 永远豁免：容器 HEALTHCHECK 调用 `zfeed -healthcheck` 打这个
-//     接口，一旦被令牌挡住，容器会永远 unhealthy。
-//   - cookie 里存的是 sha256(token) 的十六进制，不放明文；比较一律走
-//     subtle.ConstantTimeCompare，避免按字节短路泄露前缀。
-//   - 浏览器首次带 ?token= 访问任意页面即种下 cookie，之后 /static、/api、
-//     /partials 都会自动带上，前端不需要改一行代码（同源请求默认带 cookie）。
-//   - 种完 cookie 立刻 303 跳回去掉 token 的地址：令牌不该留在浏览器历史、
-//     书签和 Referer 里。
-func tokenGate(token string, next http.Handler) http.Handler {
-	if token == "" {
-		return next
-	}
-	want := tokenHash(token)
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		if c, err := r.Cookie(gateCookieName); err == nil && secureEqual(c.Value, want) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		if raw := r.URL.Query().Get("token"); raw != "" && secureEqual(tokenHash(raw), want) {
-			http.SetCookie(w, &http.Cookie{
-				Name:     gateCookieName,
-				Value:    want,
-				Path:     "/",
-				MaxAge:   gateCookieMaxAge,
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
-			http.Redirect(w, r, tokenlessURL(r.URL), http.StatusSeeOther)
-			return
-		}
-
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeAPIError(w, http.StatusUnauthorized, "unauthorized", "需要访问令牌")
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = fmt.Fprint(w, "需要访问令牌：请在地址末尾加上 ?token=…（取值见 ZFEED_ACCESS_TOKEN）")
-	})
-}
-
-// tokenHash 把令牌折叠成固定长度的十六进制摘要。
-func tokenHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-// secureEqual 是常量时间字符串比较。两侧都是等长摘要，不存在长度泄露。
-func secureEqual(a, b string) bool {
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
-}
-
-// tokenlessURL 去掉 query 里的 token 参数，其余参数原样保留。
-func tokenlessURL(u *url.URL) string {
-	if u == nil {
-		return "/"
-	}
-	q := u.Query()
-	if q.Get("token") == "" {
-		return u.RequestURI()
-	}
-	q.Del("token")
-	out := *u
-	out.RawQuery = q.Encode()
-	if out.RawQuery == "" {
-		out.ForceQuery = false
-	}
-	return out.RequestURI()
-}
-
 // csrfGuard 保护 /api/ 下的写操作（PLAN §6「CSRF 中间件」）。
 //
 // 没有登录态不等于没有 CSRF：你浏览的外网页面照样能让浏览器向
@@ -187,6 +96,10 @@ func tokenlessURL(u *url.URL) string {
 //  1. Content-Type 必须是 application/json（跨站表单发不出这个类型）
 //  2. Origin 缺失或与 Host 同源
 //  3. Sec-Fetch-Site 为 same-origin / none / 空
+//
+// 这是本项目唯一的请求拦截中间件：产品明确只跑局域网、不做任何访问限制
+// （PLAN §1「不做登录、账号、密码、session」），所以链上没有令牌校验那一层。
+// CSRF 与「认证」无关，它防的是「别的网站替你发请求」，因此必须保留。
 func csrfGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isWriteMethod(r.Method) || !strings.HasPrefix(r.URL.Path, "/api/") {

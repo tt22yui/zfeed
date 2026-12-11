@@ -17,17 +17,14 @@ type Config struct {
 	DataDir string
 	// LogLevel debug / info / warn / error。
 	LogLevel slog.Level
-	// AccessToken 可选访问令牌。为空表示完全开放（默认）。
-	AccessToken string
 }
 
 // Load 读取环境变量。除日志级别非法外不应失败。
 func Load() Config {
 	cfg := Config{
-		Port:        envOr("ZFEED_PORT", "9080"),
-		DataDir:     envOr("ZFEED_DATA_DIR", "/data"),
-		AccessToken: strings.TrimSpace(os.Getenv("ZFEED_ACCESS_TOKEN")),
-		LogLevel:    parseLevel(envOr("ZFEED_LOG_LEVEL", "info")),
+		Port:     envOr("ZFEED_PORT", "9080"),
+		DataDir:  envOr("ZFEED_DATA_DIR", "/data"),
+		LogLevel: parseLevel(envOr("ZFEED_LOG_LEVEL", "info")),
 	}
 	return cfg
 }
@@ -57,19 +54,8 @@ func parseLevel(s string) slog.Level {
 
 // String 便于日志输出，不含敏感字段。
 //
-// token 只输出 on/off，绝不输出令牌本身。
+// 配置里已经没有敏感项（访问令牌那条路整个删掉了，见 PLAN §1「不做登录」），
+// 所以这里可以放心把全部字段原样打出来，运维看启动日志就能确认端口与数据目录。
 func (c Config) String() string {
-	return fmt.Sprintf("port=%s data=%s level=%s token=%s",
-		c.Port, c.DataDir, c.LogLevel, c.TokenState())
-}
-
-// TokenEnabled 表示访问令牌已启用（所有请求需带令牌，/healthz 除外）。
-func (c Config) TokenEnabled() bool { return c.AccessToken != "" }
-
-// TokenState 返回 on/off，供日志输出。
-func (c Config) TokenState() string {
-	if c.TokenEnabled() {
-		return "on"
-	}
-	return "off"
+	return fmt.Sprintf("port=%s data=%s level=%s", c.Port, c.DataDir, c.LogLevel)
 }

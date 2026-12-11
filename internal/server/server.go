@@ -111,10 +111,10 @@ func (s *Server) compile() error {
 }
 
 // Handler 组装路由与中间件。中间件由外向内：
-// recoverer → 日志 → 安全头 → 访问令牌 → CSRF → 路由。
+// recoverer → 日志 → 安全头 → CSRF → 路由。
 //
-// tokenGate 放在最外层之一是有意的：令牌不对就不该继续往下走，
-// 连 CSRF 校验的机会都不给。
+// 没有认证中间件：产品只跑局域网、不做任何访问限制（PLAN §1 的「不做登录」
+// 与「不做 API Token」），所以这条链上唯一会拦请求的是 csrfGuard。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -137,13 +137,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/feeds/{id}", s.handleDeleteFeed)
 	mux.HandleFunc("POST /api/refresh", s.handleRefreshAll)
 
-	// 分组接口（JSON）。GET 是读，其余是写，但五条都只碰 folders 一张表，
-	// 放一组便于对照「增删改查 + 排序」这个完整闭环。
-	mux.HandleFunc("GET /api/folders", s.handleListFolders)
-	mux.HandleFunc("POST /api/folders", s.handleCreateFolder)
-	mux.HandleFunc("PATCH /api/folders/{id}", s.handlePatchFolder)
-	mux.HandleFunc("DELETE /api/folders/{id}", s.handleDeleteFolder)
-	mux.HandleFunc("POST /api/folders/{id}/move", s.handleMoveFolder)
+	// 设置写接口（JSON）。关键字过滤只有「存」这一步：首屏由模板直接渲染，
+	// 不需要配套的 GET —— 设置页已经把真值写在表单里了。
+	mux.HandleFunc("POST /api/settings/keywords", s.handleSetKeywords)
 
 	// 文章写接口（JSON）。mark-read / purge 是字面量路径，Go 1.22 的路由里
 	// 字面量优先于 {id} 通配，两者不会互相吃掉；purge 只有一个路径段，
@@ -163,7 +159,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/opml", s.handleImportOPML)
 
 	return recoverer(s.log, requestLogger(s.log,
-		securityHeaders(tokenGate(s.cfg.AccessToken, csrfGuard(mux)))))
+		securityHeaders(csrfGuard(mux))))
 }
 
 func (s *Server) handleStatic() http.Handler {

@@ -46,8 +46,11 @@ func countFeedEntries(t *testing.T, st *store.Store, feedID int64) int {
 
 // TestPatchMaxEntriesTrimsImmediately 是 QA 那条缺陷的回归：
 //
-// 用户在设置页把上限从 500 调到 60，不该等下一次抓取（最长 24h）才收敛，
-// 磁盘当天就该降下来。PATCH 成功后必须立刻裁到新上限。
+// 用户在设置页把上限从最高档 200 调到最低档 20，不该等下一次抓取（最长 24h）
+// 才收敛，磁盘当天就该降下来。PATCH 成功后必须立刻裁到新上限。
+//
+// 两端都取档位值（200/20）：上限现在只有 20/50/100/200 四档，
+// 写 60 这种中间值会被 NormalizeMaxEntries 吸附成 50，断言就测不到「用户设的值」。
 func TestPatchMaxEntriesTrimsImmediately(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	ctx := context.Background()
@@ -56,7 +59,7 @@ func TestPatchMaxEntriesTrimsImmediately(t *testing.T) {
 		URL:         "https://example.com/patch.xml",
 		Title:       "上限可调的源",
 		IntervalMin: 30,
-		MaxEntries:  500,
+		MaxEntries:  200,
 	})
 	if err != nil {
 		t.Fatalf("创建订阅源失败: %v", err)
@@ -75,7 +78,7 @@ func TestPatchMaxEntriesTrimsImmediately(t *testing.T) {
 	}
 
 	start := time.Now()
-	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":60}`)
+	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":20}`)
 	elapsed := time.Since(start)
 
 	if rec.Code != http.StatusOK {
@@ -89,24 +92,24 @@ func TestPatchMaxEntriesTrimsImmediately(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("解析响应失败: %v：%s", err, rec.Body.String())
 	}
-	if payload.Feed.MaxEntries != 60 {
-		t.Fatalf("响应里的 maxEntries 应为 60，实际 %d", payload.Feed.MaxEntries)
+	if payload.Feed.MaxEntries != 20 {
+		t.Fatalf("响应里的 maxEntries 应为 20，实际 %d", payload.Feed.MaxEntries)
 	}
 
-	// 关键断言：不等抓取，表内立刻 <= 60。
-	if got := countFeedEntries(t, st, f.ID); got > 60 {
-		t.Fatalf("PATCH 后应立刻裁到 60 条以内，实际 %d 条（要等下一次抓取就是缺陷）", got)
-	} else if got != 60 {
-		t.Fatalf("应恰好裁到 60 条，实际 %d 条", got)
+	// 关键断言：不等抓取，表内立刻 <= 20。
+	if got := countFeedEntries(t, st, f.ID); got > 20 {
+		t.Fatalf("PATCH 后应立刻裁到 20 条以内，实际 %d 条（要等下一次抓取就是缺陷）", got)
+	} else if got != 20 {
+		t.Fatalf("应恰好裁到 20 条，实际 %d 条", got)
 	}
 
-	t.Logf("PATCH 缩容：%d 条 → 60 条，耗时 %v", total, elapsed)
+	t.Logf("PATCH 缩容：%d 条 → 20 条，耗时 %v", total, elapsed)
 }
 
 // TestPatchMaxEntriesResponseCountsMatchDB 是 commit e8f8c9e 那条遗留缺陷的回归：
 //
 // PATCH 里裁旧成功后，响应里的 feed 用的是裁旧**之前**读到的快照，
-// 于是出现「库里删了 140 行、响应仍然报 entryCount=200」。前端会拿这个数
+// 于是出现「库里删了 180 行、响应仍然报 entryCount=200」。前端会拿这个数
 // 去弹删除确认（「及其 N 篇文章」），报错的数据比没有数据更糟。
 func TestPatchMaxEntriesResponseCountsMatchDB(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
@@ -116,7 +119,7 @@ func TestPatchMaxEntriesResponseCountsMatchDB(t *testing.T) {
 		URL:         "https://example.com/counts.xml",
 		Title:       "计数一致性的源",
 		IntervalMin: 30,
-		MaxEntries:  500,
+		MaxEntries:  200,
 	})
 	if err != nil {
 		t.Fatalf("创建订阅源失败: %v", err)
@@ -131,7 +134,7 @@ func TestPatchMaxEntriesResponseCountsMatchDB(t *testing.T) {
 		t.Fatalf("入库失败: %v", err)
 	}
 
-	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":60}`)
+	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":20}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH 应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
@@ -143,18 +146,18 @@ func TestPatchMaxEntriesResponseCountsMatchDB(t *testing.T) {
 		t.Fatalf("解析响应失败: %v：%s", err, rec.Body.String())
 	}
 
-	if got := countFeedEntries(t, st, f.ID); got != 60 {
-		t.Fatalf("前置条件错：库里应是 60 条，实际 %d", got)
+	if got := countFeedEntries(t, st, f.ID); got != 20 {
+		t.Fatalf("前置条件错：库里应是 20 条，实际 %d", got)
 	}
-	if payload.Feed.EntryCount != 60 {
-		t.Fatalf("响应 entryCount 应等于库里的 60，实际 %d（裁旧前的旧快照）", payload.Feed.EntryCount)
+	if payload.Feed.EntryCount != 20 {
+		t.Fatalf("响应 entryCount 应等于库里的 20，实际 %d（裁旧前的旧快照）", payload.Feed.EntryCount)
 	}
-	// 60 篇全是未读，未读数必须跟着裁旧一起变。
-	if payload.Feed.UnreadCount != 60 {
-		t.Fatalf("响应 unreadCount 应为 60，实际 %d", payload.Feed.UnreadCount)
+	// 20 篇全是未读，未读数必须跟着裁旧一起变。
+	if payload.Feed.UnreadCount != 20 {
+		t.Fatalf("响应 unreadCount 应为 20，实际 %d", payload.Feed.UnreadCount)
 	}
-	if payload.Feed.MaxEntries != 60 {
-		t.Fatalf("响应 maxEntries 应为 60，实际 %d", payload.Feed.MaxEntries)
+	if payload.Feed.MaxEntries != 20 {
+		t.Fatalf("响应 maxEntries 应为 20，实际 %d", payload.Feed.MaxEntries)
 	}
 }
 
@@ -168,25 +171,25 @@ func TestPatchMaxEntriesGrowDoesNotTrim(t *testing.T) {
 		URL:         "https://example.com/grow.xml",
 		Title:       "上限调大的源",
 		IntervalMin: 30,
-		MaxEntries:  60,
+		MaxEntries:  20,
 	})
 	if err != nil {
 		t.Fatalf("创建订阅源失败: %v", err)
 	}
 
-	items := make([]store.Entry, 60)
-	for i := 0; i < 60; i++ {
+	items := make([]store.Entry, 20)
+	for i := 0; i < 20; i++ {
 		items[i] = mkPatchEntry(i)
 	}
 	if _, err := st.InsertEntries(ctx, f.ID, items); err != nil {
 		t.Fatalf("入库失败: %v", err)
 	}
 
-	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":500}`)
+	rec := doWrite(t, srv, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", f.ID), `{"maxEntries":100}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH 应返回 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
-	if got := countFeedEntries(t, st, f.ID); got != 60 {
-		t.Fatalf("调大上限不该删任何行，应仍是 60 条，实际 %d 条", got)
+	if got := countFeedEntries(t, st, f.ID); got != 20 {
+		t.Fatalf("调大上限不该删任何行，应仍是 20 条，实际 %d 条", got)
 	}
 }

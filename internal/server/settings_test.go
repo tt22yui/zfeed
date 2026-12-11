@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	_ "modernc.org/sqlite" // markEntriesRead 直接开第二连接改表，需要驱动
 
@@ -115,15 +114,35 @@ func TestSettingsPageListsFeeds(t *testing.T) {
 		"阮一峰的网络日志",
 		`data-feed-id="` + itoa(first.ID) + `"`,
 		`data-feed-id="` + itoa(second.ID) + `"`,
-		// 表格的八列都在
-		"标题", "地址", "间隔", "上限", "未读", "上次抓取", "状态", "操作",
-		// 间隔与上限的输入框要带上下界，前端校验依赖它们
+		// 表格的六列都在（分组、未读、上次抓取三列已随功能一起删掉）。
+		"标题", "地址", "间隔", "上限", "状态", "操作",
+		// 间隔仍是数字输入框，带上下界；前端校验依赖它们。
 		`min="5" max="1440"`,
-		`min="50" max="5000"`,
+		// 上限改成了四档 select：这里钉住「只有 20/50/100/200 四个 option」，
+		// 多一档或少一档都要在这里暴露（后端 NormalizeMaxEntries 只认这四档）。
+		`<select class="feeds-input feeds-select" id="feed-max-` + itoa(first.ID) + `" data-field="maxEntries">`,
+		`<option value="20"`,
+		`<option value="50"`,
+		`<option value="100"`,
+		`<option value="200"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("页面里应出现 %q", want)
 		}
+	}
+
+	// 已删的列与旧数字输入框的边界不许复活。
+	for _, gone := range []string{
+		"上次抓取", ">未读<", `min="50" max="5000"`, `data-field="maxEntries" type="number"`,
+	} {
+		if strings.Contains(html, gone) {
+			t.Fatalf("页面里不该再出现 %q（分组/未读/上次抓取三列与旧上限输入框已删）", gone)
+		}
+	}
+
+	// 每个源的上限 select 必须恰好 4 个 option。
+	if got := strings.Count(html, `<option value=`); got != 4*2 {
+		t.Fatalf("两个源应共有 8 个上限 option（每源 4 档），实际 %d 个", got)
 	}
 }
 
@@ -164,17 +183,20 @@ func TestSettingsPageHidesInternalFields(t *testing.T) {
 }
 
 // TestSettingsPageReflectsPatch 确认 PATCH 改完后，页面重新渲染出来的是新值，
-// 顺便钉住 PATCH 的响应形状（{feed: {...}}，键是 Go 字段名）。
+// 顺便钉住 PATCH 的响应形状（{feed: {...}}）。
+//
+// 上限值取合法档位 100（旧用例写的是 120 —— 那个值现在会被 NormalizeMaxEntries
+// 吸附成 100，用它断言等于在测「吸附」而不是「保存生效」）。
 func TestSettingsPageReflectsPatch(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	f := mustCreateSettingsFeed(t, st, "https://example.com/feed", "示例源")
 
-	rec := doWrite(t, srv, http.MethodPatch, "/api/feeds/"+itoa(f.ID), `{"maxEntries":120}`)
+	rec := doWrite(t, srv, http.MethodPatch, "/api/feeds/"+itoa(f.ID), `{"maxEntries":100}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH 应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`"feed"`, `"maxEntries":120`} {
+	for _, want := range []string{`"feed"`, `"maxEntries":100`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("PATCH 响应里应出现 %q，实际 %s", want, body)
 		}
@@ -184,11 +206,12 @@ func TestSettingsPageReflectsPatch(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("/settings 应 200，实际 %d", code)
 	}
-	if !strings.Contains(html, `value="120"`) {
-		t.Fatal("改过上限后页面应显示 120")
+	// 上限是 select：新值体现为「哪一档带 selected」，而不是 input 的 value 属性。
+	if !strings.Contains(html, `<option value="100" selected>`) {
+		t.Fatal("改过上限后 100 那一档应是选中的")
 	}
-	if strings.Contains(html, `value="500"`) {
-		t.Fatal("页面不该还留着旧的默认上限 500")
+	if strings.Contains(html, `<option value="50" selected>`) {
+		t.Fatal("页面不该还停在旧的默认档位 50")
 	}
 }
 
@@ -368,6 +391,10 @@ func TestFeedCountsAreIndependent(t *testing.T) {
 }
 
 // TestSettingsPageShowsEntryCountAndPrompt 确认删除确认里的文章数来自库里的聚合。
+//
+// 未读列已随分组一起删掉，所以这里改为钉住两个**真正被前端 JS 依赖**的属性：
+// `data-entry-count`（settings.js 拿它在改上限后判断要不要重取）与
+// `data-delete-prompt`（弹确认框时直接读它，避免前端自己拼文案）。
 func TestSettingsPageShowsEntryCountAndPrompt(t *testing.T) {
 	srv, st, dbPath := newSettingsTestServerWithDB(t)
 	f := mustCreateSettingsFeed(t, st, "https://example.com/feed", "带文章的源")
@@ -382,12 +409,12 @@ func TestSettingsPageShowsEntryCountAndPrompt(t *testing.T) {
 	if !strings.Contains(html, `data-entry-count="3"`) {
 		t.Fatal("行上应带 data-entry-count=\"3\"")
 	}
-	if !strings.Contains(html, "及其 3 篇文章？此操作不可撤销。") {
-		t.Fatal("删除确认文案里应写出「及其 3 篇文章」")
+	// 总数是 3（其中 1 篇已读），data-entry-count 不能被未读数污染成 2。
+	if strings.Contains(html, `data-entry-count="2"`) {
+		t.Fatal("data-entry-count 应报总数 3，不该被未读数污染")
 	}
-	// 未读是 2（3 篇里 1 篇已读），别被总数污染。
-	if !strings.Contains(html, `data-role="unread">2<`) {
-		t.Fatal("未读数应仍是 2")
+	if !strings.Contains(html, `data-delete-prompt="删除「带文章的源」及其 3 篇文章？此操作不可撤销。"`) {
+		t.Fatalf("data-delete-prompt 应拼好完整确认文案，实际 HTML 片段里没有")
 	}
 }
 
@@ -412,143 +439,11 @@ func TestSettingsPageDeletePromptWithoutEntries(t *testing.T) {
 	}
 }
 
-// TestLastFetchRelText 覆盖「上次抓取」的分档，与 settings.js 的 relText 对齐。
-func TestLastFetchRelText(t *testing.T) {
-
-	now := time.Now()
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{name: "从未抓取", raw: "", want: "从未"},
-		{name: "非法时间", raw: "not-a-time", want: "—"},
-		{name: "刚刚", raw: store.FormatTime(now.Add(-10 * time.Second)), want: "刚刚"},
-		{name: "分钟", raw: store.FormatTime(now.Add(-12 * time.Minute)), want: "12 分钟前"},
-		{name: "小时", raw: store.FormatTime(now.Add(-5 * time.Hour)), want: "5 小时前"},
-		{name: "天", raw: store.FormatTime(now.Add(-50 * time.Hour)), want: "2 天前"},
-		// 时钟漂移导致的未来时间不能渲染成负数。
-		{name: "未来时间", raw: store.FormatTime(now.Add(3 * time.Minute)), want: "刚刚"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := lastFetchRelText(tc.raw); got != tc.want {
-				t.Fatalf("lastFetchRelText(%q) = %q，期望 %q", tc.raw, got, tc.want)
-			}
-		})
-	}
-}
-
 // itoa 把 id 转成字符串，省得测试里到处 strconv。
 func itoa(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
 
-// TestSettingsPageFoldersPanel 盯住分组面板与「源归组」下拉：
-//
-//   - 空库时面板在、表格藏起来（hidden），空状态文案可见；
-//   - 有分组时渲染出 #folders-table 的每一行（改名输入框、排序、删除按钮）；
-//   - 新建分组的常驻输入框与服务端约定的 maxlength=64 在；
-//   - 订阅源表每一行都有一个 data-field="folderId" 的下拉，
-//     且「未分组」写 value="0"（接口层约定 0 = 移出分组）、选中态跟着源的真实归属走。
-//
-// 这一条同时守住「模板与 pages.go 的数据结构没对歪」：settingsFeedView.FolderID
-// 少传一次，下拉就会全体显示「未分组」，肉眼看设置页很容易漏掉。
-func TestSettingsPageFoldersPanel(t *testing.T) {
-	srv, st := newSettingsTestServer(t)
-	ctx := context.Background()
-
-	t.Run("没有分组", func(t *testing.T) {
-		code, html := getSettings(t, srv)
-		if code != http.StatusOK {
-			t.Fatalf("/settings 应 200，实际 %d", code)
-		}
-		if !strings.Contains(html, `id="folders"`) {
-			t.Fatal("分组面板应常驻，不能因为没分组就整块不渲染")
-		}
-		if !strings.Contains(html, `id="folder-new-name"`) {
-			t.Fatal("没有分组时更要有新建入口")
-		}
-		if !strings.Contains(html, `maxlength="64"`) {
-			t.Fatal("分组名输入框应带 maxlength=\"64\"（与 store 的 MaxFolderNameLen 一致）")
-		}
-		if strings.Contains(html, `id="folders-table-wrap"`) && !strings.Contains(html, `id="folders-table-wrap" hidden`) {
-			t.Fatal("没有分组时应把分组表格藏起来（hidden）")
-		}
-		if !strings.Contains(html, "还没有分组") {
-			t.Fatal("空状态文案应渲染出来")
-		}
-	})
-
-	tech, err := st.CreateFolder(ctx, "技术")
-	if err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
-	// 第二个组只用来看「排序按钮按行成对出现」，不挂源。
-	if _, err := st.CreateFolder(ctx, "生活"); err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
-
-	grouped := mustCreateSettingsFeed(t, st, "https://grouped.example.com/feed", "组内源")
-	if _, err := st.UpdateFeed(ctx, grouped.ID, store.FeedUpdate{FolderID: &tech.ID}); err != nil {
-		t.Fatalf("把源挂到分组失败: %v", err)
-	}
-	loose := mustCreateSettingsFeed(t, st, "https://loose.example.com/feed", "散源")
-
-	code, html := getSettings(t, srv)
-	if code != http.StatusOK {
-		t.Fatalf("/settings 应 200，实际 %d", code)
-	}
-
-	for _, want := range []string{
-		`id="folders-table"`,
-		`id="folder-new-name"`,
-		`data-action="folder-create"`,
-		`data-folder-id="` + itoa(tech.ID) + `"`,
-		`data-field="folder-name"`,
-		`data-action="folder-up"`,
-		`data-action="folder-down"`,
-		`data-action="folder-delete"`,
-		// 删分组的确认框必须在 DOM 里：settings.js 是 defer，
-		// 找不到就只剩一个「点了没反应」的删除按钮。
-		`id="folder-delete-dialog"`,
-		`订阅源不会被删除`,
-	} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("设置页应包含 %q，实际 HTML：%s", want, html)
-		}
-	}
-
-	// 两个组 → 两组排序/删除按钮。
-	if got := strings.Count(html, `data-action="folder-up"`); got != 2 {
-		t.Fatalf("两个分组应各有一个上移按钮，实际 %d 个", got)
-	}
-
-	// 每个源一行下拉。
-	if got := strings.Count(html, `data-field="folderId"`); got != 2 {
-		t.Fatalf("两个源应各有一个分组下拉，实际 %d 个", got)
-	}
-
-	// 组内源那一行：选中「技术」，且「未分组」没被选中。
-	groupedRow := feedRowSlice(t, html, grouped.ID)
-	if !strings.Contains(groupedRow, `<option value="`+itoa(tech.ID)+`" selected>技术</option>`) {
-		t.Fatalf("组内源的分组下拉应选中「技术」，实际：%s", groupedRow)
-	}
-	if !strings.Contains(groupedRow, `<option value="0">未分组</option>`) {
-		t.Fatalf("「未分组」选项的 value 必须是 0（接口层约定 0 = 移出分组），实际：%s", groupedRow)
-	}
-
-	// 散源那一行：选中「未分组」。
-	looseRow := feedRowSlice(t, html, loose.ID)
-	if !strings.Contains(looseRow, `<option value="0" selected>未分组</option>`) {
-		t.Fatalf("未归组的源应选中「未分组」，实际：%s", looseRow)
-	}
-}
-
-// feedRowSlice 截出订阅源表里某一行的 HTML。
-//
-// 行的顺序由 ListFeeds 决定（按标题排），测试里不该假设谁在前谁在后，
-// 所以用「本行的 data-feed-id 到下一个 data-feed-id（或表格结束）」来切。
 func feedRowSlice(t *testing.T, html string, feedID int64) string {
 	t.Helper()
 

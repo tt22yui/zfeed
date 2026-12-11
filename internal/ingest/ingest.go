@@ -63,6 +63,19 @@ var (
 // 只匹配小写会让注入逻辑再补一份重复属性（浏览器取第一个，但 HTML 就脏了）。
 var loadingAttrRe = regexp.MustCompile(`(?is)\sloading\s*=`)
 
+// PlainText 把一段正文 HTML 压成用于匹配的纯文本：去标签 → 反转义实体 → 折叠空白。
+//
+// 对外导出的唯一理由是「全局关键字过滤」（见 internal/syncjob 的 dropFiltered）：
+// 过滤要拿正文的**人眼可见字符**去比对，不能拿 HTML 源码 —— 关键字「广告」在
+// `<a href="/ads">广告</a>` 里能命中，但直接对源码匹配也会被 `class="ad"` 这类
+// 属性名误伤，反之关键字「div」在源码里必然命中、在正文里通常不出现。
+//
+// 实现刻意不在这里重写一遍，直接复用 sanitize.PlainText：它与入口的标题清洗、
+// 摘要长度判定用的是同一套规则，多一份实现迟早会和那边漂移。
+func PlainText(s string) string {
+	return sanitize.PlainText(s)
+}
+
 // Items 把解析后的 feed 转成待入库的行。now 用作缺失时间时的兜底。
 func Items(f *gofeed.Feed, feedURL string, now time.Time) []store.Entry {
 	if f == nil {

@@ -94,22 +94,18 @@ func (s *Server) handlePatchEntry(w http.ResponseWriter, r *http.Request) {
 
 // handleMarkRead 批量标已读（PLAN §6 `POST /api/entries/mark-read`）。
 //
-// 范围优先级：ids > feedId > folderId > 全库。理由与取舍：
+// 范围优先级：ids > feedId > 全库。理由与取舍：
 //   - ids 优先：前端「勾选几篇一起标已读」只传 ids，此时再叠一个 feedId 只会让
 //     语义变得可疑（到底按勾选还是按源？）。既然 ids 是精确集合，就让它说了算，
-//     多余的 feedId / folderId 直接忽略（记一条 debug 日志便于排查调用方写错）。
-//   - feedId 与 folderId 同时给视为 400 ambiguous_scope：两者是不同粒度的范围，
-//     合并成「并集」会带来「我明明只想标这个源」却把整个分组标掉的破坏性后果，
-//     这种破坏不可撤销（没有已读历史），宁可报错让调用方明确意图。
-//   - 三者都不给 = 全库全部已读（产品要求的「全部已读」入口）。
+//     多余的 feedId 直接忽略（记一条 debug 日志便于排查调用方写错）。
+//   - 两者都不给 = 全库全部已读（产品要求的「全部已读」入口）。
 //
 // 返回值 updated 是**真正从 unread 变成 read 的行数**，不是匹配行数。
 func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		FeedID   *int64  `json:"feedId"`
-		FolderID *int64  `json:"folderId"`
-		IDs      []int64 `json:"ids"`
-		Starred  *bool   `json:"starred"`
+		FeedID  *int64  `json:"feedId"`
+		IDs     []int64 `json:"ids"`
+		Starred *bool   `json:"starred"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_body", err.Error())
@@ -117,11 +113,6 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	feedID, err := optionalID(req.FeedID, "feedId")
-	if err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_id", err.Error())
-		return
-	}
-	folderID, err := optionalID(req.FolderID, "folderId")
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_id", err.Error())
 		return
@@ -134,31 +125,24 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	switch {
-	case len(ids) > 0:
-		if feedID > 0 || folderID > 0 {
-			s.log.Debug("mark-read 同时给了 ids 与范围，按 ids 精确命中",
-				"ids", len(ids), "feedId", feedID, "folderId", folderID)
+	if len(ids) > 0 {
+		if feedID > 0 {
+			s.log.Debug("mark-read 同时给了 ids 与 feedId，按 ids 精确命中",
+				"ids", len(ids), "feedId", feedID)
 		}
-		feedID, folderID = 0, 0
-	case feedID > 0 && folderID > 0:
-		writeAPIError(w, http.StatusBadRequest, "ambiguous_scope",
-			"feedId 与 folderId 不能同时指定")
-		return
+		feedID = 0
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), entryWriteTimeout)
 	defer cancel()
 
 	updated, err := s.store.MarkRead(ctx, store.ReadScope{
-		IDs:      ids,
-		FeedID:   feedID,
-		FolderID: folderID,
-		Starred:  req.Starred,
+		IDs:     ids,
+		FeedID:  feedID,
+		Starred: req.Starred,
 	})
 	if err != nil {
-		s.log.Error("批量标记已读失败", "feedId", feedID, "folderId", folderID,
-			"ids", len(ids), "err", err)
+		s.log.Error("批量标记已读失败", "feedId", feedID, "ids", len(ids), "err", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "批量标记已读失败")
 		return
 	}

@@ -12,7 +12,18 @@ import (
 type migration struct {
 	version int
 	name    string
-	stmts   []string
+
+	// before / after 是在迁移事务**之外**执行的 PRAGMA 开关。
+	//
+	// 为什么必须放在事务外：foreign_keys 是「事务内改无效」的 PRAGMA ——
+	// 在 BEGIN 之后执行 `PRAGMA foreign_keys = OFF` 会被 SQLite **静默忽略**
+	// （不报错、不生效）。而 v2 要 DROP TABLE feeds，entries.feed_id 上带着
+	// `ON DELETE CASCADE`，外键一旦真的开着，删表会连带把用户所有文章删光。
+	// 所以这两个开关必须在 BeginTx 之前设置、提交之后恢复。
+	before []string
+	after  []string
+
+	stmts []string
 }
 
 var migrations = []migration{
@@ -71,6 +82,76 @@ var migrations = []migration{
 			`CREATE INDEX idx_feeds_next_fetch ON feeds (next_fetch_at)`,
 		},
 	},
+	{
+		// v2：彻底删掉分组，顺带把 max_entries 从「50–5000 连续取值」收成四档。
+		//
+		// 产品决策是「只做轻量化」：分组带来的表、外键、接口、侧栏树、模板分支
+		// 全删，缓存上限也只给四档，避免用户在设置页面对一个输入框猜「填多少合适」。
+		version: 2,
+		name:    "drop_folders_cap",
+		before: []string{
+			// 顺序不能反：先关外键，再切 RENAME 的历史行为。
+			"PRAGMA foreign_keys = OFF",
+			// legacy_alter_table 也必须开。SQLite 3.25 起，ALTER TABLE ... RENAME
+			// 会重写**其它表**里对该名字的引用，并在改写前后校验整份 schema：
+			// 此刻 entries 还写着 `REFERENCES feeds(id)`，而 feeds 已经被 DROP 掉了，
+			// 校验会因为「引用了一张不存在的表」直接失败（error in table entries
+			// after rename）。切到 legacy 行为后 RENAME 只改自己、不碰 entries 的
+			// 定义，entries 的外键文本仍指向 feeds，改名完成后自然重新成立。
+			"PRAGMA legacy_alter_table = ON",
+		},
+		after: []string{
+			// 恢复顺序同样要紧：先把 RENAME 行为切回来，再打开外键。
+			"PRAGMA legacy_alter_table = OFF",
+			"PRAGMA foreign_keys = ON",
+		},
+		stmts: []string{
+			// 1. 按新形状建一张临时表：没有 folder_id，max_entries 默认 50。
+			`CREATE TABLE feeds_new (
+				id             INTEGER PRIMARY KEY,
+				url            TEXT    NOT NULL UNIQUE,
+				site_url       TEXT    NOT NULL DEFAULT '',
+				title          TEXT    NOT NULL,
+				interval_min   INTEGER NOT NULL DEFAULT 30,
+				max_entries    INTEGER NOT NULL DEFAULT 50,
+				etag           TEXT    NOT NULL DEFAULT '',
+				last_modified  TEXT    NOT NULL DEFAULT '',
+				last_fetch_at  TEXT    NOT NULL DEFAULT '',
+				next_fetch_at  TEXT    NOT NULL DEFAULT '',
+				error_count    INTEGER NOT NULL DEFAULT 0,
+				last_error     TEXT    NOT NULL DEFAULT '',
+				icon_url       TEXT    NOT NULL DEFAULT ''
+			)`,
+
+			// 2. 搬数据。id 必须原样带走：entries.feed_id 指着它。
+			//
+			// max_entries 的吸附阶梯与 store.NormalizeMaxEntries 逐档对应
+			// （中位线向下取整：20/50 分界 35、50/100 分界 75、100/200 分界 150）。
+			// 老库里的 500 会落到 200，1000/3000 之类也都收到 200；两处必须一起改，
+			// 否则「迁移后的值」与「用户下一次保存得到的值」会不一样。
+			`INSERT INTO feeds_new (id, url, site_url, title, interval_min, max_entries,
+				etag, last_modified, last_fetch_at, next_fetch_at, error_count, last_error, icon_url)
+			SELECT id, url, site_url, title, interval_min,
+				CASE
+					WHEN max_entries <= 35  THEN 20
+					WHEN max_entries <= 75  THEN 50
+					WHEN max_entries <= 150 THEN 100
+					ELSE 200
+				END,
+				etag, last_modified, last_fetch_at, next_fetch_at, error_count, last_error, icon_url
+			FROM feeds`,
+
+			// 3. 换表。DROP 在 foreign_keys=OFF 下不会级联删 entries。
+			`DROP TABLE feeds`,
+			`ALTER TABLE feeds_new RENAME TO feeds`,
+
+			// 4. 索引随旧表一起被 DROP 掉了，按原定义重建。
+			`CREATE INDEX idx_feeds_next_fetch ON feeds (next_fetch_at)`,
+
+			// 5. 分组表彻底不要了（feeds 已经不再引用它）。
+			`DROP TABLE IF EXISTS folders`,
+		},
+	},
 }
 
 // migrate 把库升到最新版本。每个版本一个事务，失败即回滚。
@@ -87,24 +168,49 @@ func (s *Store) migrate(ctx context.Context) error {
 		if m.version <= current {
 			continue
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("开启迁移事务 v%d: %w", m.version, err)
-		}
-		for i, stmt := range m.stmts {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				tx.Rollback()
-				return fmt.Errorf("迁移 v%d(%s) 第 %d 条语句: %w", m.version, m.name, i+1, err)
+
+		// 开关在事务外设置（见 migration.before 的注释）。
+		for _, pragma := range m.before {
+			if _, err := s.db.ExecContext(ctx, pragma); err != nil {
+				return fmt.Errorf("迁移 v%d(%s) 前置开关 %q: %w", m.version, m.name, pragma, err)
 			}
 		}
-		// user_version 不接受绑定参数，这里拼整数是安全的。
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("写入 user_version=%d: %w", m.version, err)
+
+		err := s.applyMigration(ctx, m)
+
+		// 无论成败都要恢复开关：foreign_keys 关着继续提供服务，等于全库失去
+		// 外键保护，后面的删除操作会悄悄留下孤儿行。
+		for _, pragma := range m.after {
+			if _, perr := s.db.ExecContext(ctx, pragma); perr != nil && err == nil {
+				err = fmt.Errorf("迁移 v%d(%s) 恢复开关 %q: %w", m.version, m.name, pragma, perr)
+			}
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("提交迁移 v%d: %w", m.version, err)
+		if err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// applyMigration 在一个事务里跑完某个版本的全部语句并写 user_version。
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启迁移事务 v%d: %w", m.version, err)
+	}
+	for i, stmt := range m.stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("迁移 v%d(%s) 第 %d 条语句: %w", m.version, m.name, i+1, err)
+		}
+	}
+	// user_version 不接受绑定参数，这里拼整数是安全的。
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("写入 user_version=%d: %w", m.version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交迁移 v%d: %w", m.version, err)
 	}
 	return nil
 }

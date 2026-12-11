@@ -2,13 +2,11 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -345,43 +343,6 @@ func TestMarkReadByFeed(t *testing.T) {
 	}
 }
 
-// TestMarkReadByFolder 按分组标已读：只影响该分组下的源。
-func TestMarkReadByFolder(t *testing.T) {
-	srv, st, dbPath := newSettingsTestServerWithDB(t)
-	folderID := mustCreateFolder(t, dbPath, "技术")
-
-	inFolder, inIDs := mustFeedWithEntries(t, st, "https://in.example.com/feed", "组内源", []store.Entry{
-		mkEntry(0, "i0", "https://in.example.com/0"),
-		mkEntry(1, "i1", "https://in.example.com/1"),
-	})
-	mustSetFeedFolder(t, dbPath, inFolder.ID, folderID)
-
-	_, outIDs := mustFeedWithEntries(t, st, "https://out.example.com/feed", "组外源", []store.Entry{
-		mkEntry(0, "o0", "https://out.example.com/0"),
-	})
-
-	rec := doWrite(t, srv, http.MethodPost, "/api/entries/mark-read",
-		fmt.Sprintf(`{"folderId":%d}`, folderID))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("mark-read 应 200，实际 %d：%s", rec.Code, rec.Body.String())
-	}
-	var got struct {
-		Updated int64 `json:"updated"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	if got.Updated != int64(len(inIDs)) {
-		t.Fatalf("updated 应为 %d，实际 %d", len(inIDs), got.Updated)
-	}
-	for _, id := range inIDs {
-		if !mustEntry(t, st, id).IsRead {
-			t.Fatalf("组内文章 %d 应已读", id)
-		}
-	}
-	if mustEntry(t, st, outIDs[0]).IsRead {
-		t.Fatal("组外源不该被波及")
-	}
-}
-
 // TestMarkReadAll 空 body = 全库已读（产品要求的「全部已读」入口）。
 func TestMarkReadAll(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
@@ -443,27 +404,6 @@ func TestMarkReadIdempotent(t *testing.T) {
 	_ = json.Unmarshal(second.Body.Bytes(), &two)
 	if two.Updated != 0 {
 		t.Fatalf("重复标记 updated 应为 0，实际 %d（这是匹配行数，不是状态变化行数）", two.Updated)
-	}
-}
-
-// TestMarkReadAmbiguousScope feedId 与 folderId 同时给必须 400：
-// 合并成并集会「只想标一个源」却把整个分组标掉，而这是不可撤销的。
-func TestMarkReadAmbiguousScope(t *testing.T) {
-	srv, st, dbPath := newSettingsTestServerWithDB(t)
-	folderID := mustCreateFolder(t, dbPath, "技术")
-	f, _ := mustFeedWithEntries(t, st, "https://example.com/amb.xml", "歧义源", []store.Entry{
-		mkEntry(0, "g0", "https://example.com/0"),
-	})
-
-	rec := doWrite(t, srv, http.MethodPost, "/api/entries/mark-read",
-		fmt.Sprintf(`{"feedId":%d,"folderId":%d}`, f.ID, folderID))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("同时给两个范围应 400，实际 %d：%s", rec.Code, rec.Body.String())
-	}
-	var body apiError
-	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if body.Code != "ambiguous_scope" {
-		t.Fatalf("错误码应为 ambiguous_scope，实际 %q", body.Code)
 	}
 }
 
@@ -671,44 +611,5 @@ func TestFetchContentEntryNotFound(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if body.Code != "entry_not_found" {
 		t.Fatalf("错误码应为 entry_not_found，实际 %q", body.Code)
-	}
-}
-
-// mustCreateFolder 直接开第二个连接插一个分组。
-//
-// 分组 CRUD 不在这一轮范围内（没有 store 方法），但「按分组标已读」必须被测到，
-// 所以这里像 markEntriesRead 那样绕过 store 写一行；写完立刻关连接，不抢锁。
-func mustCreateFolder(t *testing.T, dbPath, name string) int64 {
-	t.Helper()
-
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("打开测试库（第二连接）失败: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	res, err := db.Exec(`INSERT INTO folders (name, position) VALUES (?, 0)`, name)
-	if err != nil {
-		t.Fatalf("插入分组失败: %v", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		t.Fatalf("读取分组 id 失败: %v", err)
-	}
-	return id
-}
-
-// mustSetFeedFolder 把源挂到分组下（同样绕开 store，理由同上）。
-func mustSetFeedFolder(t *testing.T, dbPath string, feedID, folderID int64) {
-	t.Helper()
-
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("打开测试库（第二连接）失败: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if _, err := db.Exec(`UPDATE feeds SET folder_id = ? WHERE id = ?`, folderID, feedID); err != nil {
-		t.Fatalf("设置源分组失败: %v", err)
 	}
 }

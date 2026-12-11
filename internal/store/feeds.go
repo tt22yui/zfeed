@@ -14,35 +14,39 @@ const (
 	MinIntervalMin     = 5
 	MaxIntervalMin     = 24 * 60
 
-	DefaultMaxEntries = 500
-	MinMaxEntries     = 50
-	MaxMaxEntries     = 5000
+	// 缓存上限只开放四档（见 maxEntrySteps），默认取中间档。
+	//
+	// 为什么不做成「50–5000 随便填」：一个人自用的阅读器里，一个自由数字输入框
+	// 只会让人反复试「填多少合适」。四档按钮把这个决定变成一次点击。
+	DefaultMaxEntries = 50
+	MinMaxEntries     = 20
+	MaxMaxEntries     = 200
 )
+
+// maxEntrySteps 是缓存上限的全部合法取值，从小到大。
+//
+// 顺序有意义：NormalizeMaxEntries 按相邻两档的中位线做吸附，
+// 改顺序会让吸附结果整体错位。
+var maxEntrySteps = []int{20, 50, 100, 200}
 
 var (
 	// ErrDuplicateFeed 表示同一个 feed 地址已经订阅过（url 唯一约束）。
 	ErrDuplicateFeed = errors.New("订阅源已存在")
 	// ErrFeedNotFound 表示按 id 找不到订阅源。
 	ErrFeedNotFound = errors.New("订阅源不存在")
-	// ErrFolderNotFound 表示要挂载的分组不存在（feeds.folder_id 外键不满足）。
-	//
-	// 单独给一个哨兵错误，是为了让上层能返回 400 folder_not_found，
-	// 而不是把驱动的约束错误原样透出去变成 500。
-	ErrFolderNotFound = errors.New("分组不存在")
 )
 
-// Feed 是 feeds 表的一行。FolderID 为空表示未分组。
+// Feed 是 feeds 表的一行。
 //
 // 带 json tag 是因为 API 直接把它塞进响应（{feed: ...}）：没有 tag 时
 // encoding/json 会吐出 Go 字段名（Title/IntervalMin/…），与请求体的
-// camelCase（folderId/intervalMin/maxEntries）和 {code, message} 的风格都不一致，
+// camelCase（intervalMin/maxEntries）和 {code, message} 的风格都不一致，
 // 前端读 data.feed.title 永远拿不到值。
 type Feed struct {
 	ID           int64  `json:"id"`
 	URL          string `json:"url"`
 	SiteURL      string `json:"siteUrl"`
 	Title        string `json:"title"`
-	FolderID     *int64 `json:"folderId"`
 	IntervalMin  int    `json:"intervalMin"`
 	MaxEntries   int    `json:"maxEntries"`
 	ETag         string `json:"-"` // 条件请求的校验指纹，前端一个都不该看见
@@ -62,12 +66,11 @@ type Feed struct {
 // FeedUpdate 是 PATCH 的可选字段集合：nil 表示不改。
 type FeedUpdate struct {
 	Title       *string
-	FolderID    *int64
 	IntervalMin *int
 	MaxEntries  *int
 }
 
-const feedColumns = `f.id, f.url, f.site_url, f.title, f.folder_id, f.interval_min,
+const feedColumns = `f.id, f.url, f.site_url, f.title, f.interval_min,
 	f.max_entries, f.etag, f.last_modified, f.last_fetch_at, f.next_fetch_at,
 	f.error_count, f.last_error, f.icon_url`
 
@@ -79,10 +82,10 @@ func (s *Store) CreateFeed(ctx context.Context, f Feed) (Feed, error) {
 	f.MaxEntries = ClampMaxEntries(f.MaxEntries)
 
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO feeds (url, site_url, title, folder_id, interval_min, max_entries)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO feeds (url, site_url, title, interval_min, max_entries)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(url) DO NOTHING`,
-		f.URL, f.SiteURL, f.Title, nullableInt64(f.FolderID), f.IntervalMin, f.MaxEntries)
+		f.URL, f.SiteURL, f.Title, f.IntervalMin, f.MaxEntries)
 	if err != nil {
 		return Feed{}, fmt.Errorf("插入订阅源: %w", err)
 	}
@@ -157,24 +160,12 @@ func (s *Store) ListFeeds(ctx context.Context) ([]Feed, error) {
 
 // UpdateFeed 只更新显式给出的字段。返回更新后的行。
 func (s *Store) UpdateFeed(ctx context.Context, id int64, upd FeedUpdate) (Feed, error) {
-	sets := make([]string, 0, 4)
-	args := make([]any, 0, 5)
+	sets := make([]string, 0, 3)
+	args := make([]any, 0, 4)
 
 	if upd.Title != nil {
 		sets = append(sets, "title = ?")
 		args = append(args, *upd.Title)
-	}
-	if upd.FolderID != nil {
-		if *upd.FolderID == 0 {
-			// 0 表示「移出分组」，落库要写 NULL：folder_id 是外键，
-			// 写 0 会被约束打回来（也不存在 id=0 的分组）。
-			// 这一支刻意不占 args —— 占位符按 sets 的顺序排，多塞一个参数
-			// 会让后面的 interval_min / max_entries 整体错位。
-			sets = append(sets, "folder_id = NULL")
-		} else {
-			sets = append(sets, "folder_id = ?")
-			args = append(args, *upd.FolderID)
-		}
 	}
 	if upd.IntervalMin != nil {
 		sets = append(sets, "interval_min = ?")
@@ -188,36 +179,10 @@ func (s *Store) UpdateFeed(ctx context.Context, id int64, upd FeedUpdate) (Feed,
 		return s.GetFeed(ctx, id)
 	}
 
-	// 先确认目标分组存在，而不是等外键约束把 UPDATE 打回来。
-	//
-	// 依赖驱动返回的 FK 错误有两个问题：不同驱动/SQLite 版本给出的错误码
-	// 与文案不统一，而且外键检查能被 PRAGMA foreign_keys 关掉——关掉之后
-	// 这里就会悄悄写进一个悬空的 folder_id。显式查一次最稳。
-	//
-	// 只在 folderID > 0 时校验：0 是「移出分组」的合法指令（见上面写 NULL
-	// 那一支），负数由接口层挡掉（数据库里没有负 id 的分组）。
-	if upd.FolderID != nil && *upd.FolderID > 0 {
-		// 先确认订阅源本身存在，否则「源不存在」会被误报成「分组不存在」。
-		if _, err := s.GetFeed(ctx, id); err != nil {
-			return Feed{}, err
-		}
-		exists, err := s.folderExists(ctx, *upd.FolderID)
-		if err != nil {
-			return Feed{}, err
-		}
-		if !exists {
-			return Feed{}, ErrFolderNotFound
-		}
-	}
-
 	args = append(args, id)
 	query := "UPDATE feeds SET " + strings.Join(sets, ", ") + " WHERE id = ?"
 	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
-		// 兜底：极端情况下（并发删分组）仍可能撞上外键，映射成同一个哨兵错误。
-		if isForeignKeyViolation(err) {
-			return Feed{}, ErrFolderNotFound
-		}
 		return Feed{}, fmt.Errorf("更新订阅源 %d: %w", id, err)
 	}
 	affected, err := res.RowsAffected()
@@ -228,19 +193,6 @@ func (s *Store) UpdateFeed(ctx context.Context, id int64, upd FeedUpdate) (Feed,
 		return Feed{}, ErrFeedNotFound
 	}
 	return s.GetFeed(ctx, id)
-}
-
-// folderExists 判断分组是否存在，供写 feeds.folder_id 之前校验。
-func (s *Store) folderExists(ctx context.Context, id int64) (bool, error) {
-	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM folders WHERE id = ?`, id).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("读取分组 %d: %w", id, err)
-	}
-	return true, nil
 }
 
 // DeleteFeed 删除订阅源，连带删掉它的文章。
@@ -308,18 +260,33 @@ func ClampInterval(v int) int {
 	return v
 }
 
-// ClampMaxEntries 把缓存上限夹到 [50, 5000]。
-func ClampMaxEntries(v int) int {
+// NormalizeMaxEntries 把任意整数吸附到最近的合法档位（20 / 50 / 100 / 200）。
+//
+// 吸附规则是「阶梯中位线」而不是「距谁更近」：相邻两档的分界取
+// `低档 + 差值/2` 向下取整，即 <=35→20、<=75→50、<=150→100、其余→200。
+// 这与迁移 v2 里那条 CASE 表达式逐字一致 —— 老库升级时吸附一次、之后用户
+// 每次保存再吸附一次，两边算法不同就会让「迁移后的值」和「我刚点的档位」打架。
+//
+// 非正数（含未设置的零值）回落到默认档，而不是给最小值 20：零值代表
+// 「没填」，不是「想要最小」。
+func NormalizeMaxEntries(v int) int {
 	if v <= 0 {
 		return DefaultMaxEntries
 	}
-	if v < MinMaxEntries {
-		return MinMaxEntries
+	for i := 0; i < len(maxEntrySteps)-1; i++ {
+		if v <= maxEntrySteps[i]+(maxEntrySteps[i+1]-maxEntrySteps[i])/2 {
+			return maxEntrySteps[i]
+		}
 	}
-	if v > MaxMaxEntries {
-		return MaxMaxEntries
-	}
-	return v
+	return maxEntrySteps[len(maxEntrySteps)-1]
+}
+
+// ClampMaxEntries 保留旧名字，委托给 NormalizeMaxEntries。
+//
+// 历史调用点（裁旧、保留窗口、PATCH、OPML 导入）很多，改名只会制造一场
+// 无声的遗漏；改名收益为零，所以只改语义、不改名字。
+func ClampMaxEntries(v int) int {
+	return NormalizeMaxEntries(v)
 }
 
 // scanner 是 *sql.Row 与 *sql.Rows 的公共读接口。
@@ -327,13 +294,13 @@ type scanner interface {
 	Scan(dest ...any) error
 }
 
-// scanFeed 按 feedColumns 的顺序扫描一行（14 列 + 未读数）。
+// scanFeed 按 feedColumns 的顺序扫描一行（13 列 + 未读数）。
 //
-// DueFeeds（调度路径）复用这个函数，它的查询靠一个常量 0 占位凑够 15 列，
+// DueFeeds（调度路径）复用这个函数，它的查询靠一个常量 0 占位凑够 14 列，
 // 所以这里**不要**再加列：文章总数走下面的 scanFeedWithCounts。
 func scanFeed(row scanner) (Feed, error) {
 	var f Feed
-	err := row.Scan(&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.FolderID, &f.IntervalMin,
+	err := row.Scan(&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.IntervalMin,
 		&f.MaxEntries, &f.ETag, &f.LastModified, &f.LastFetchAt, &f.NextFetchAt,
 		&f.ErrorCount, &f.LastError, &f.IconURL, &f.UnreadCount)
 	return f, err
@@ -344,21 +311,13 @@ func scanFeed(row scanner) (Feed, error) {
 // 两个聚合都派生自同一个 LEFT JOIN，不存在两个 join 互相放大的问题：
 // COUNT(e.id) 跳过 NULL（无文章时是 0），SUM(CASE …) 无文章时也是 0。
 //
-// 没有把它并进 scanFeed 是刻意的：DueFeeds 的查询只有 15 列，
+// 没有把它并进 scanFeed 是刻意的：DueFeeds 的查询只有 14 列，
 // 那边（trim.go）不该为了这一列跟着改，多一份 5 行的字段列表比
 // 让调度路径跟着动更划算。
 func scanFeedWithCounts(row scanner) (Feed, error) {
 	var f Feed
-	err := row.Scan(&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.FolderID, &f.IntervalMin,
+	err := row.Scan(&f.ID, &f.URL, &f.SiteURL, &f.Title, &f.IntervalMin,
 		&f.MaxEntries, &f.ETag, &f.LastModified, &f.LastFetchAt, &f.NextFetchAt,
 		&f.ErrorCount, &f.LastError, &f.IconURL, &f.UnreadCount, &f.EntryCount)
 	return f, err
-}
-
-// nullableInt64 把 *int64 变成 sql 能识别的 NULL。
-func nullableInt64(v *int64) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }

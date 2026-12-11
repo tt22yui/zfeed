@@ -116,7 +116,8 @@ func (s *Store) RetentionBoundary(ctx context.Context, feedID int64, maxEntries 
 	if feedID <= 0 {
 		return "", false, nil
 	}
-	// ClampMaxEntries 保证 >= 50，减 1 后不会为负；即便为 0 也是合法的 OFFSET。
+	// ClampMaxEntries 保证 >= MinMaxEntries(20)，减 1 后不会为负；
+	// 即便真算出 0 也是合法的 OFFSET。
 	offset := ClampMaxEntries(maxEntries) - 1
 
 	var boundary string

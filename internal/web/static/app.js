@@ -9,7 +9,7 @@
 // 6. 阅读区工具条：已读 / 星标 / 全文抓取（PATCH、POST /api/entries/…）
 // 7. 打开「只给了摘要」的文章时自动抓一次全文（可用 localStorage 关掉）
 // 8. 左栏 favicon 加载失败时回落到首字母块
-// 9. 左栏「全部已读」：按源、按分组（POST /api/entries/mark-read）
+// 9. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 10 条）
 // 10. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
 //
 // 已读机制（2026-12-11 定稿）：**打开即已读，没有开关**。
@@ -81,7 +81,6 @@
     var q = new URLSearchParams();
     var d = (list && list.dataset) || {};
     if (d.feedId && d.feedId !== "0") q.set("feedId", d.feedId);
-    if (d.folderId && d.folderId !== "0") q.set("folderId", d.folderId);
     if (d.unread === "1") q.set("unread", "1");
     if (d.starred === "1") q.set("starred", "1");
     q.set("limit", d.limit || "30");
@@ -509,18 +508,17 @@
     return "all";
   }
 
-  // 轮询左栏时要带上当前作用域（源 / 分组）。
+  // 轮询左栏时要带上当前作用域（源）。
   //
   // 左栏的选中态是按「view **加** filter」判的（见 partials/sidebar.html 里
-  // 分组行的 is-active），服务端只能从查询串里知道用户在哪个源/哪个组上。
-  // 只传 view 的话，60 秒一次轮询就会把高亮换成「全部」——
-  // 用户在分组里读着文章，左边那一行会自己暗掉。
+  // 源行的 is-active 与 nav-item 的 is-active），服务端只能从查询串里知道
+  // 用户在哪个源上。只传 view 的话，60 秒一次轮询就会把高亮换成「全部」——
+  // 用户在某个源里读着文章，左边那一行会自己暗掉。
   // 取值与 listQuery 同源：读 #entry-list 上服务端渲染的 data-*，不猜 URL。
   function currentScopeQuery() {
     var q = new URLSearchParams();
     var d = (list && list.dataset) || {};
     if (d.feedId && d.feedId !== "0") q.set("feedId", d.feedId);
-    if (d.folderId && d.folderId !== "0") q.set("folderId", d.folderId);
     return q;
   }
 
@@ -542,23 +540,24 @@
 
   /* ---------- 左栏「全部已读」 ---------- */
 
-  // 当前列表是不是正好在显示这个范围：是这个源、是这个分组，或者正在看「未读」。
+  // 当前列表是不是正好在显示这个范围：是这个源，或者正在看「未读」。
   // 判断依据读 #entry-list 上的 data-*（服务端渲染的筛选条件），不猜 URL：
   // 同一份筛选在 ?view=unread 与 ?unread=1 两种写法下都成立。
   function listShowsScope(payload) {
     var d = (list && list.dataset) || {};
     if (d.unread === "1") return true;
     if (payload.feedId) return d.feedId === String(payload.feedId);
-    if (payload.folderId) return d.folderId === String(payload.folderId);
     return false;
   }
 
-  // 左栏每条源 / 每个分组右侧的勾按钮 = 「把这一个范围内的文章全部标已读」。
+  // 「把这一个源的文章全部标已读」。
   //
-  // 范围只由 payload 里那一个字段决定（internal/server/entries-api 的 handleMarkRead：
-  // ids > feedId > folderId > 全库）。注意「一个范围都不给」等于**全库**全部已读，
-  // 而 JSON.stringify(NaN) → null 恰好就是「没给」，所以这里必须先校验 id 是正整数：
-  // 一个读歪的 data 属性不该有机会把整库未读清空。
+  // 入口只剩一个：左栏订阅源行上的右键菜单（行尾那颗勾按钮已删）。
+  //
+  // 范围只由 payload 里那一个字段决定（internal/server/entries_api.go 的
+  // handleMarkRead：ids > feedId > 全库）。注意「一个范围都不给」等于**全库**
+  // 全部已读，而 JSON.stringify(NaN) → null 恰好就是「没给」，所以这里必须先
+  // 校验 id 是正整数：一个读歪的 data 属性不该有机会把整库未读清空。
   //
   // 成功后无条件刷左栏（未读数变了），列表只在正在看这个范围时才重取：
   // 别的地方标已读不该把用户的滚动位置与已加载的分页重置掉。
@@ -566,7 +565,7 @@
   // 返回 Promise 是给右键菜单用的：那个入口不在 #sidebar 里，不会被
   // refreshSidebar 的重建顺手换掉，只能自己放开 disabled。
   function markAllRead(trigger, payload) {
-    var scope = payload.feedId ? payload.feedId : payload.folderId;
+    var scope = payload.feedId;
     if (!isFinite(scope) || scope <= 0 || Math.floor(scope) !== scope) return Promise.resolve();
     if (trigger.disabled) return Promise.resolve();
 
@@ -700,24 +699,9 @@
       case "fetch-content":
         fetchContent(trigger);
         break;
-      // 左栏行尾的两个勾按钮。挂在这条既有的 document 委托上是刻意的：
-      // 侧栏每 60s 会被 refreshSidebar 整块换掉，行上的监听器会随节点一起消失，
-      // 只有 document（不受 innerHTML 影响）上的委托能活下来。
-      // 它俩的 data-action 与下面几个既有动作不重名，也不会落进
-      // 「#entry-list [data-entry-id]」那条更早的分支（侧栏没有 data-entry-id）。
-      case "mark-feed-read":
-        // 行内按钮的 disabled 靠 refreshSidebar 重建节点复位，失败路径则要自己放开
-        // （markAllRead 里已经放了）。这里接一个空 catch 只为吞掉返回的 rejected
-        // Promise：markAllRead 必须 rethrow 才能让右键菜单那个入口知道失败，
-        // 而这两处的失败已经 toast 过了，不接就会变成 unhandled rejection。
-        markAllRead(trigger, { feedId: Number(trigger.dataset.feedId || "") }).catch(function () {});
-        break;
-      case "mark-folder-read":
-        markAllRead(trigger, { folderId: Number(trigger.dataset.folderId || "") }).catch(function () {});
-        break;
-      // 右键菜单里的「全部标为已读」。它与行尾勾按钮走的是同一个 markAllRead，
-      // 没有第二份请求逻辑。菜单节点不在 #sidebar 里、不会被 refreshSidebar
-      // 整块换掉，所以这里要自己把 disabled 放开（行内按钮靠重建节点复位）。
+      // 右键菜单里的「全部标为已读」—— 这是「按源全部已读」现在唯一的入口。
+      // 菜单节点不在 #sidebar 里、不会被 refreshSidebar 整块换掉，
+      // 所以这里要自己把 disabled 放开（从前行内按钮靠重建节点复位）。
       case "ctx-mark-read":
         var ctxID = ctxFeedID;
         hideCtxMenu();
@@ -763,9 +747,10 @@
   // 用 innerHTML 整块换掉，#entry-list 在刷新与翻页时也会重建，挂在行内的监听器
   // 会随节点一起消失；只有 document 不受 innerHTML 影响。命中判定用 closest 往上找。
   //
-  // 不做移动端长按：左栏行尾已有「全部标为已读」勾按钮；列表的「刷新」在移动端
-  // 用浏览器自带的下拉刷新整页重载即可（同一份数据，只是连左栏一起重取一次）。
-  // 长按要自己实现计时 + 移动取消 + 与滚动手势抢事件，属于重复入口、收益很低。
+  // 不做移动端长按：左栏的「全部标为已读」在触屏上确实没有入口，
+  // 但列表的「刷新」可以用浏览器自带的下拉刷新整页重载（同一份数据，
+  // 只是连左栏一起重取一次）。长按要自己实现计时 + 移动取消 + 与滚动手势抢事件，
+  // 属于重复入口、收益很低。
   // 两个菜单共用这一段取舍。
   var feedMenu = document.getElementById("feed-ctx-menu");
   var listMenu = document.getElementById("list-ctx-menu");

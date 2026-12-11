@@ -42,12 +42,11 @@ type Entry struct {
 
 // Filter 描述一次列表查询。
 type Filter struct {
-	FeedID   int64
-	FolderID int64
-	Unread   bool
-	Starred  bool
-	Cursor   string
-	Limit    int
+	FeedID  int64
+	Unread  bool
+	Starred bool
+	Cursor  string
+	Limit   int
 }
 
 const entryColumns = `e.id, e.feed_id, e.guid, e.url, e.title, e.author, e.summary,
@@ -119,10 +118,6 @@ func (s *Store) ListEntries(ctx context.Context, f Filter) ([]Entry, string, err
 		where = append(where, "e.feed_id = ?")
 		args = append(args, f.FeedID)
 	}
-	if f.FolderID > 0 {
-		where = append(where, "f.folder_id = ?")
-		args = append(args, f.FolderID)
-	}
 	if f.Unread {
 		where = append(where, "e.is_read = 0")
 	}
@@ -134,6 +129,9 @@ func (s *Store) ListEntries(ctx context.Context, f Filter) ([]Entry, string, err
 		args = append(args, pubAt, pubAt, id)
 	}
 
+	// JOIN feeds 不是为了过滤，而是为了取 f.title（列表项要显示来源名）。
+	// 分组删掉之后有人会想把它降级成「只查 entries」——那样列表就只剩 feed_id，
+	// 前端还得再查一次源名。
 	query := `SELECT ` + entryColumns + `, f.title
 		FROM entries e
 		JOIN feeds f ON f.id = e.feed_id`

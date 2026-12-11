@@ -1,8 +1,8 @@
-{{/* feed-item 是左栏里「一个订阅源」的完整一行：未分组列表与组内嵌套列表共用同一份结构，
-     否则两处迟早会长歪（角标、favicon 回落、批量已读按钮都要同步改两遍）。
-
-     批量已读按钮必须是 .feed-link 的**兄弟**节点：<a> 里嵌 <button> 是非法交互嵌套，
-     浏览器会把 </a> 提前闭合，导致点击区域与可访问名全乱。 */}}
+{{/* feed-item 是左栏里「一个订阅源」的完整一行。
+     data-feed-id 必须留在 <li> 上：右键菜单靠它定位「这是哪个源」，
+     而右键菜单是「按源全部标为已读」现在唯一的入口（行尾那颗勾按钮已删）。
+     行里只剩一个链接，不再需要 <a> 与 <button> 的兄弟结构 —— 那个约束是为了
+     避免按钮嵌在 <a> 里的非法嵌套，现在没有第二个节点了。 */}}
 {{define "feed-item"}}
 <li class="feed-item" data-feed-id="{{.ID}}">
   <a class="feed-link" href="/?feedId={{.ID}}" title="{{.URL}}">
@@ -13,22 +13,36 @@
     <span class="feed-name">{{.Title}}</span>
     {{if .UnreadCount}}<span class="feed-count">{{.UnreadCount}}</span>{{end}}
   </a>
-  <button class="icon-btn icon-btn-sm row-action" type="button"
-          data-action="mark-feed-read" data-feed-id="{{.ID}}"
-          title="全部标为已读" aria-label="把 {{.Title}} 全部标为已读">
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M4 12.5l5 5L20 6.5"/>
-    </svg>
-  </button>
 </li>
 {{end}}
 
 {{define "sidebar"}}
 <div class="brand">
-  <a class="brand-name" href="/">竹简</a>
+  {{/* 品牌标记与 favicon 同一形状（双竹叶、收成 V 形），但不带纸底圆角方：
+       左栏本身就是纸色，再叠一块 #f2f0ea 只会看到一层没来由的方块。
+       叶子用 currentColor + opacity 分深浅，所以深浅主题都自动成立，
+       不需要为它单独加一份深色覆盖。
+       aria-hidden：这是纯装饰，品牌名「竹简」就在旁边，读屏不该念两遍。
+
+       favicon 那侧为什么这样写（说明放在这里，不放在 SVG 文件里）：
+       static/ 下的文件经 embed + http.FileServer 原样输出，根本不经过 html/template，
+       所以 SVG 里一旦写成模板注释（两个大括号包起来的注记），注释会被当成正文字节
+       发给浏览器，整份文件不是合法 XML，标签页图标与 apple-touch-icon 会静默失效。
+       那段说明原先就写在 SVG 里，导致解析报错，故整体迁到这里。
+       - viewBox 96 是绘制坐标系，width/height 32 是屏幕尺寸；96 让两片叶子的曲线
+         在 32px 下也不会因为取整糊成一团。
+       - 颜色在 SVG 里写死（#f2f0ea / #4d6146）而不复用 CSS 变量：浏览器在标签页里
+         渲染 favicon 时没有页面的样式上下文，拿不到 :root 的变量。 */}}
+  <a class="brand-name" href="/">
+    <svg class="brand-mark" viewBox="0 0 96 96" aria-hidden="true">
+      <path d="M48 76c0-24 9-41 27-48-1 24-10 40-27 48z" fill="currentColor"/>
+      <path d="M48 76c0-24-9-41-27-48 1 24 10 40 27 48z" fill="currentColor" opacity=".42"/>
+    </svg>
+    <span>竹简</span>
+  </a>
   <div class="brand-actions">
-    {{/* 「刷新全部」放在 brand 行，不再跟着订阅源小节头走：源都归了组之后
-         「订阅源」那一节整个不出现，按钮跟着消失就说不通了。 */}}
+    {{/* 「刷新全部」放在 brand 行而不是订阅源小节头：源列表为空时那一节只剩一句
+         「暂无订阅源」，按钮跟着消失反而更该能点到（正是要抓第一次的时候）。 */}}
     {{if .Feeds}}
     <button class="icon-btn" type="button" data-action="refresh-all" title="刷新全部" aria-label="刷新全部">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -63,61 +77,20 @@
   </a>
 </nav>
 
-<div class="section">
-  <div class="section-head">
-    <span class="section-title">分组</span>
-    <a class="section-link" href="/settings#folders">管理分组</a>
-  </div>
-  {{if .Folders}}
-  <ul class="folder-list">
-    {{range .Folders}}
-    {{/* 选中态要 view 与 id 同时成立：只看 id 的话，从组里点进某个源
-         （?feedId=…&folderId=…）会把整个组也标成当前视图。 */}}
-    <li class="folder-item" data-folder-id="{{.Folder.ID}}">
-      <div class="folder-row{{if and (eq $.View "folder") (eq $.Filter.FolderID .Folder.ID)}} is-active{{end}}">
-        <a class="folder-link" href="/?folderId={{.Folder.ID}}">
-          <span class="folder-name">{{.Folder.Name}}</span>
-          {{if .Folder.UnreadCount}}<span class="feed-count">{{.Folder.UnreadCount}}</span>{{end}}
-        </a>
-        <button class="icon-btn icon-btn-sm row-action" type="button"
-                data-action="mark-folder-read" data-folder-id="{{.Folder.ID}}"
-                title="全部标为已读" aria-label="把分组 {{.Folder.Name}} 全部标为已读">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 12.5l5 5L20 6.5"/>
-          </svg>
-        </button>
-      </div>
-      {{if .Feeds}}
-      <ul class="feed-list feed-list-nested">
-        {{range .Feeds}}{{template "feed-item" .}}{{end}}
-      </ul>
-      {{end}}
-    </li>
-    {{end}}
-  </ul>
-  {{else}}
-  <p class="section-hint">暂无分组，去设置里新建</p>
-  {{end}}
-</div>
-
-{{/* 源都归了组时这一节整个不出现：留一个空的「未分组」标题只是噪音。 */}}
-{{if .UngroupedFeeds}}
-<div class="section">
-  <div class="section-head">
-    <span class="section-title">{{if .Folders}}未分组{{else}}订阅源{{end}}</span>
-  </div>
-  <ul class="feed-list">
-    {{range .UngroupedFeeds}}{{template "feed-item" .}}{{end}}
-  </ul>
-</div>
-{{else if not .Folders}}
+{{/* 只有一节：订阅源就是一层平铺列表，空态也由这一节给，
+     不存在「列表为空但标题还在」的分叉。 */}}
 <div class="section">
   <div class="section-head">
     <span class="section-title">订阅源</span>
   </div>
+  {{if .Feeds}}
+  <ul class="feed-list">
+    {{range .Feeds}}{{template "feed-item" .}}{{end}}
+  </ul>
+  {{else}}
   <p class="section-hint">暂无订阅源</p>
+  {{end}}
 </div>
-{{end}}
 
 <div class="sidebar-foot">
   <a class="nav-item{{if eq .View "settings"}} is-active{{end}}" href="/settings">

@@ -68,12 +68,6 @@ func run() error {
 	}))
 	slog.SetDefault(logger)
 	logger.Info("启动竹简", "version", version, "config", cfg.String())
-	if cfg.TokenEnabled() {
-		// 令牌已真正生效（internal/server.tokenGate）。这里打 Warn 是为了
-		// 让人一眼确认「我设的令牌到底起作用没有」，顺带提醒首次访问要加
-		// ?token=…，否则会被 401 挡在门外。
-		logger.Warn("访问令牌已启用", "hint", "首次访问请在地址后加 ?token=…，之后靠 cookie 免输")
-	}
 
 	// 数据目录自愈：容器以 root 启动（bind mount 会遮住镜像层里的属主），
 	// 这里把数据目录交给运行用户并立刻降权，所以必须排在 lockfile.Acquire

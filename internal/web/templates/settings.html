@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>设置 · 竹简</title>
 <meta name="theme-color" content="#faf9f6">
+{{/* apple-touch-icon 与 favicon 指向同一个 SVG：iOS 不接受 SVG 作为 touch icon，
+     会在主屏上留一个白方块。这是已知取舍，不额外维护一份 PNG —— 自用场景里
+     把网页「添加到主屏幕」不是主路径。 */}}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/favicon.svg">
 {{/* 与 layout.html 同一套：主题脚本先跑，样式表后到，避免首帧白闪。
      不能内联，CSP 是 script-src 'self'。 */}}
 <script src="/static/theme.js"></script>
@@ -24,63 +28,6 @@
     <h1 class="settings-title">设置</h1>
   </header>
 
-  {{/* 分组面板排在订阅源之前：先定结构（分组），再管内容（源）。
-       id="folders" 是左栏「管理分组」链接的落点（/settings#folders）。 */}}
-  <section class="panel" id="folders">
-    <h2 class="panel-title">分组</h2>
-    <p class="pref-hint">分组是单层文件夹，用来看「一组源今天有多少未读」。删除分组不会删订阅源，里面的源会变成未分组。</p>
-
-    <div class="feeds-scroll" id="folders-table-wrap" {{if not .Folders}}hidden{{end}}>
-      <table class="feeds-table" id="folders-table">
-        <caption class="visually-hidden">分组列表，可就地改名、调整顺序或删除</caption>
-        <thead>
-          <tr>
-            <th scope="col" class="feeds-col-title">名称</th>
-            <th scope="col" class="feeds-col-num">订阅源</th>
-            <th scope="col" class="feeds-col-num">未读</th>
-            <th scope="col" class="feeds-col-actions">排序</th>
-            <th scope="col" class="feeds-col-actions">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .Folders}}
-          <tr class="feeds-row" data-folder-id="{{.Folder.ID}}">
-            <td class="feeds-cell-title">
-              <label class="visually-hidden" for="folder-name-{{.Folder.ID}}">分组名称</label>
-              <input class="feeds-input feeds-input-title" id="folder-name-{{.Folder.ID}}" type="text"
-                     value="{{.Folder.Name}}" data-field="folder-name" maxlength="64"
-                     autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                     readonly data-no-autofill>
-            </td>
-            <td class="feeds-cell-num">{{.Folder.FeedCount}}</td>
-            <td class="feeds-cell-num">
-              <span class="feeds-unread{{if eq .Folder.UnreadCount 0}} is-zero{{end}}" data-role="unread">{{.Folder.UnreadCount}}</span>
-            </td>
-            <td class="feeds-cell-actions">
-              <button type="button" class="feeds-action" data-action="folder-up">↑ 上移</button>
-              <button type="button" class="feeds-action" data-action="folder-down">↓ 下移</button>
-            </td>
-            <td class="feeds-cell-actions">
-              <button type="button" class="feeds-action feeds-action-danger" data-action="folder-delete">删除</button>
-            </td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-    </div>
-
-    <p class="feeds-empty" id="folders-empty" {{if .Folders}}hidden{{end}}>还没有分组。</p>
-
-    <div class="folder-create">
-      <label class="visually-hidden" for="folder-new-name">新分组名称</label>
-      <input class="feeds-input folder-new-name" id="folder-new-name" type="text" maxlength="64"
-             placeholder="新分组名称"
-             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             readonly data-no-autofill>
-      <button class="folder-create-btn" type="button" data-action="folder-create">新建</button>
-    </div>
-  </section>
-
   <section class="panel" id="feeds-panel">
     <h2 class="panel-title">订阅源</h2>
 
@@ -88,24 +35,19 @@
          删空后由 settings.js 切换），空表格不该出现在页面上。 */}}
     <div class="feeds-scroll" id="feeds-table-wrap" {{if not .SettingsFeeds}}hidden{{end}}>
       <table class="feeds-table" id="feeds-table">
-        <caption class="visually-hidden">订阅源列表，可就地修改标题、所属分组、抓取间隔与缓存上限</caption>
+        <caption class="visually-hidden">订阅源列表，可就地修改标题、抓取间隔与缓存上限</caption>
         <thead>
           <tr>
             <th scope="col" class="feeds-col-title">标题</th>
             <th scope="col" class="feeds-col-url">地址</th>
-            <th scope="col" class="feeds-col-folder">分组</th>
             <th scope="col" class="feeds-col-num">间隔</th>
             <th scope="col" class="feeds-col-num">上限</th>
-            <th scope="col" class="feeds-col-num">未读</th>
-            <th scope="col" class="feeds-col-time">上次抓取</th>
             <th scope="col">状态</th>
             <th scope="col" class="feeds-col-actions">操作</th>
           </tr>
         </thead>
         <tbody>
           {{range .SettingsFeeds}}
-          {{/* $feed 是当前这一行，下面分组下拉要在 $.Folders 的 range 里回头引用它。 */}}
-          {{$feed := .}}
           {{/* 删除确认的文案在服务端拼好放进 data-delete-prompt：数量来自库里的聚合，
                不是前端数列表行数（列表分页，数出来是错的）。文案留在模板里，
                文案改动只看这一个文件。 */}}
@@ -122,17 +64,6 @@
               <a class="feeds-url" href="{{.URL}}" target="_blank" rel="noopener noreferrer"
                  title="{{.URL}}">{{.URL}}</a>
             </td>
-            <td class="feeds-cell-folder">
-              {{/* value="0" 是「未分组」：接口层约定 folderId=0 表示移出分组（写 NULL），
-                   这样下拉里不需要再有一个「没选中」的中间态。 */}}
-              <label class="visually-hidden" for="feed-folder-{{.ID}}">分组</label>
-              <select class="feeds-input feeds-select" id="feed-folder-{{.ID}}" data-field="folderId">
-                <option value="0"{{if eq $feed.FolderIDOrZero 0}} selected{{end}}>未分组</option>
-                {{range $.Folders}}
-                <option value="{{.Folder.ID}}"{{if eq $feed.FolderIDOrZero .Folder.ID}} selected{{end}}>{{.Folder.Name}}</option>
-                {{end}}
-              </select>
-            </td>
             <td class="feeds-cell-num">
               <span class="feeds-num">
                 <label class="visually-hidden" for="feed-interval-{{.ID}}">抓取间隔（分钟）</label>
@@ -145,22 +76,17 @@
               </span>
             </td>
             <td class="feeds-cell-num">
-              <span class="feeds-num">
-                <label class="visually-hidden" for="feed-max-{{.ID}}">缓存上限（篇）</label>
-                <input class="feeds-input feeds-input-num" id="feed-max-{{.ID}}" type="number"
-                       inputmode="numeric" min="50" max="5000" step="1"
-                       value="{{.MaxEntries}}" data-field="maxEntries"
-                       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                       readonly data-no-autofill>
-                <span class="feeds-unit">篇</span>
-              </span>
-            </td>
-            <td class="feeds-cell-num">
-              <span class="feeds-unread{{if eq .UnreadCount 0}} is-zero{{end}}" data-role="unread">{{.UnreadCount}}</span>
-            </td>
-            <td class="feeds-cell-time">
-              <span data-role="last-fetch" data-last-fetch="{{.LastFetchAt}}"
-                    title="{{if .LastFetchAt}}{{.LastFetchAt}} UTC{{else}}从未抓取{{end}}">{{.LastFetchRel}}</span>
+              {{/* 上限只开放四档（后端 NormalizeMaxEntries 会把任何值吸附到这四档）：
+                   四个 option 直接写死，选中项按 .MaxEntries 逐个比较。
+                   刻意不用 {{range}} 遍历一个数字切片 —— 模板里 range 出来的
+                   `.` 会遮住外层 feed，取值就得靠 `$` 变量层层回指，比四行字更易错。 */}}
+              <label class="visually-hidden" for="feed-max-{{.ID}}">缓存上限（篇）</label>
+              <select class="feeds-input feeds-select" id="feed-max-{{.ID}}" data-field="maxEntries">
+                <option value="20"{{if eq .MaxEntries 20}} selected{{end}}>20</option>
+                <option value="50"{{if eq .MaxEntries 50}} selected{{end}}>50</option>
+                <option value="100"{{if eq .MaxEntries 100}} selected{{end}}>100</option>
+                <option value="200"{{if eq .MaxEntries 200}} selected{{end}}>200</option>
+              </select>
             </td>
             <td class="feeds-cell-status">
               {{if eq .ErrorCount 0}}
@@ -170,8 +96,7 @@
               {{end}}
             </td>
             <td class="feeds-cell-actions">
-              <button type="button" class="feeds-action" data-action="refresh">刷新</button>
-              <button type="button" class="feeds-action feeds-action-danger" data-action="delete">删除</button>
+              <button type="button" class="btn btn-row btn-danger" data-action="delete">删除</button>
             </td>
           </tr>
           {{end}}
@@ -182,6 +107,35 @@
     <p class="feeds-empty" id="feeds-empty" {{if .SettingsFeeds}}hidden{{end}}>
       还没有订阅源。<a class="feeds-empty-link" href="/">回首页添加第一个</a>
     </p>
+  </section>
+
+  {{/* 关键字过滤：改这里会直接影响「下一轮抓取要不要入库」，
+       所以提示文案必须把三条边界一次说清（每行不换行 / 单个 ≤64 字 / 最多 200 个），
+       以及最容易误解的一点——它只拦新入库的文章，不动已经在库里的。
+
+       标签由服务端先渲染一遍（首屏无 JS 也能看到现状），之后增删交给 settings.js；
+       每次增删都提交**全量数组**，服务端返回归一化后的真值，前端按返回值重建标签。
+       不做「增量 add/remove 接口」：那样前端本地状态会多出一份可能与库不一致的真相。 */}}
+  <section class="panel" id="keywords">
+    <h2 class="panel-title">关键字过滤</h2>
+    <p class="pref-hint">
+      每行一个关键词，不换行；单个最多 64 字，最多 200 个。
+      命中标题或正文的文章不会入库；已入库的旧文章不受影响。
+    </p>
+
+    <div class="kw-list" id="kw-list">{{range .Keywords}}<span class="kw-chip"><span>{{.}}</span><button type="button" class="kw-del" data-action="kw-remove" data-keyword="{{.}}" aria-label="删除关键词 {{.}}">×</button></span>{{end}}</div>
+    <p class="kw-empty" id="kw-empty" {{if .Keywords}}hidden{{end}}>还没有关键词</p>
+
+    <div class="kw-add">
+      <label class="visually-hidden" for="kw-input">新关键词</label>
+      {{/* readonly 是自动填充守卫（autofill.js）的约定：先布好 readonly 再放开，
+           浏览器才认不出这是一个可自动填充的文本框。别为了「少一个属性」删掉它。 */}}
+      <input class="kw-input" id="kw-input" type="text" maxlength="64"
+             placeholder="输入关键词后回车"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             readonly data-no-autofill>
+      <button class="btn btn-primary" type="button" data-action="kw-add">添加</button>
+    </div>
   </section>
 
   {{/* 阅读偏好：勾选状态由 settings.js 从 localStorage 读出来回填，
@@ -232,36 +186,39 @@
     <dl class="kv">
       <div class="kv-row"><dt>数据库</dt><dd class="mono">{{.DBPath}}</dd></div>
       <div class="kv-row"><dt>订阅源</dt><dd><span id="storage-feed-count">{{.Counts.Feeds}}</span> 个</dd></div>
-      <div class="kv-row"><dt>分组</dt><dd>{{.Counts.Folders}} 个</dd></div>
       <div class="kv-row"><dt>文章</dt><dd>{{.Counts.Total}} 篇</dd></div>
     </dl>
 
     <div class="purge-row">
-      <button class="feeds-action" type="button" data-action="purge-read"
+      {{/* 「清理已读」是常规维护，用描边强调；「清空全部」是整库清空，
+           用实心危险色压住它 —— 两颗按钮的重量差别本身就在提示后果不同。 */}}
+      <button class="btn btn-outline" type="button" data-action="purge-read"
               data-purge-count="{{.Stats.PurgeRead}}">清理已读</button>
-      <button class="feeds-action feeds-action-danger" type="button" data-action="purge-all"
+      <button class="btn btn-danger" type="button" data-action="purge-all"
               data-purge-count="{{.Stats.All}}">清空全部</button>
     </div>
     <p class="pref-hint">
-      清理已读保留星标；清空全部含星标；订阅源与分组不受影响；不可撤销。
+      清理已读保留星标；清空全部含星标；订阅源不受影响；不可撤销。
       删完会顺带回收数据库文件里已释放的空间。
     </p>
   </section>
 
   {{/* 导入 / 导出：导出是纯 GET 下载，不需要 JS（用 <a href download>）；
        导入走 POST /api/opml，文件由 settings.js 用 FileReader 读成文本再上传，
-       这样后端只需要一个 JSON 入口（csrfGuard 只放行 application/json）。 */}}
+       这样后端只需要一个 JSON 入口（csrfGuard 只放行 application/json）。
+       导出是扁平列表：body 下只有一层 outline，导入其它阅读器
+       会变成一个平铺的订阅清单。 */}}
   <section class="panel" id="opml">
     <h2 class="panel-title">订阅导入 / 导出</h2>
-    <p class="pref-hint">导出是标准 OPML 2.0，分组会保留成嵌套的 outline，可直接导入其它阅读器。导入只新增，不改也不删现有订阅源。</p>
+    <p class="pref-hint">导出是标准 OPML 2.0，可直接导入其它阅读器。导入只新增，不改也不删现有订阅源。</p>
 
     <div class="opml-row">
-      <a class="feeds-action opml-export" href="/api/opml" download>导出 OPML</a>
+      <a class="btn btn-outline" href="/api/opml" download>导出 OPML</a>
 
       <label class="visually-hidden" for="opml-file">选择 OPML 文件</label>
       <input class="feeds-input opml-file" id="opml-file" type="file"
              accept=".opml,.xml,text/xml,application/xml">
-      <button class="folder-create-btn" type="button" data-action="import-opml">导入</button>
+      <button class="btn btn-primary" type="button" data-action="import-opml">导入</button>
     </div>
 
     <p class="pref-hint">
@@ -283,26 +240,13 @@
     <h2 class="sheet-title" id="feed-delete-title">删除订阅源</h2>
     <p class="sheet-text" id="feed-delete-text">此操作不可撤销。</p>
     <div class="sheet-actions">
-      <button class="btn-ghost" type="button" data-action="cancel-delete">取消</button>
-      <button class="btn-primary" type="button" data-action="confirm-delete">删除</button>
+      <button class="btn" type="button" data-action="cancel-delete">取消</button>
+      <button class="btn btn-danger" type="button" data-action="confirm-delete">删除</button>
     </div>
   </div>
 </dialog>
 
-{{/* 删分组的确认框与删源的那一个刻意分开：两者文案与后果完全不同
-   （删源会连文章一起没，删分组只解绑），共用一个 dialog 就会把文案塞进 JS 里拼。 */}}
-<dialog id="folder-delete-dialog" aria-labelledby="folder-delete-title">
-  <div class="sheet">
-    <h2 class="sheet-title" id="folder-delete-title">删除分组</h2>
-    <p class="sheet-text" id="folder-delete-text">订阅源不会被删除，会变成未分组。</p>
-    <div class="sheet-actions">
-      <button class="btn-ghost" type="button" data-action="cancel-folder-delete">取消</button>
-      <button class="btn-primary" type="button" data-action="confirm-folder-delete">删除</button>
-    </div>
-  </div>
-</dialog>
-
-{{/* 两个「手动清理」的确认框。与删源 / 删分组那两个一样用原生 dialog：
+{{/* 两个「手动清理」的确认框。与删源那个一样用原生 dialog：
    免费拿到 Esc 关闭与焦点陷阱，也与全站观感一致。
    文案里的 N 由 settings.js 按按钮上的 data-purge-count 填（`将删除 N 篇`）；
    服务端已渲染一句默认文案，JS 未加载时也能看出后果（那时按钮点了也没反应，
@@ -312,8 +256,8 @@
     <h2 class="sheet-title" id="purge-read-title">清理已读文章</h2>
     <p class="sheet-text" id="purge-read-text">将删除已读文章，星标文章会保留。此操作不可撤销。</p>
     <div class="sheet-actions">
-      <button class="btn-ghost" type="button" data-action="cancel-purge">取消</button>
-      <button class="btn-primary" type="button" data-action="confirm-purge-read">清理</button>
+      <button class="btn" type="button" data-action="cancel-purge">取消</button>
+      <button class="btn btn-danger" type="button" data-action="confirm-purge-read">清理</button>
     </div>
   </div>
 </dialog>
@@ -321,10 +265,10 @@
 <dialog id="purge-all-dialog" aria-labelledby="purge-all-title">
   <div class="sheet">
     <h2 class="sheet-title" id="purge-all-title">清空全部文章</h2>
-    <p class="sheet-text" id="purge-all-text">将删除全部文章，含星标与未读。订阅源与分组不受影响。此操作不可撤销。</p>
+    <p class="sheet-text" id="purge-all-text">将删除全部文章，含星标与未读。订阅源不受影响。此操作不可撤销。</p>
     <div class="sheet-actions">
-      <button class="btn-ghost" type="button" data-action="cancel-purge">取消</button>
-      <button class="btn-primary btn-danger" type="button" data-action="confirm-purge-all">清空</button>
+      <button class="btn" type="button" data-action="cancel-purge">取消</button>
+      <button class="btn btn-danger" type="button" data-action="confirm-purge-all">清空</button>
     </div>
   </div>
 </dialog>

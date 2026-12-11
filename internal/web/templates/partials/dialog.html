@@ -14,8 +14,9 @@
              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              readonly data-no-autofill>
       <div class="sheet-actions">
-        <button class="btn-ghost" type="button" data-action="close-dialog">取消</button>
-        <button class="btn-primary" type="submit">添加</button>
+        {{/* 取消是幽灵（hover 才有底色），添加是实心主按钮。 */}}
+        <button class="btn" type="button" data-action="close-dialog">取消</button>
+        <button class="btn btn-primary" type="submit">添加</button>
       </div>
     </form>
   </div>

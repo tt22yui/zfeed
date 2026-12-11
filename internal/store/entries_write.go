@@ -77,15 +77,13 @@ func (s *Store) SetEntryContent(ctx context.Context, id int64, content string) e
 // ReadScope 描述一次「批量标已读」的作用范围。
 //
 // 优先级（与 PLAN §6 `POST /api/entries/mark-read` 的约定一致）：
-// ids > FeedID > FolderID > 全库。三者都为空就是「全部已读」。
+// ids > FeedID > 全库。两者都为空就是「全部已读」。
 // 优先级在这里而不是调用方实现，是为了让「到底改了哪些行」只有一处定义。
 type ReadScope struct {
 	// IDs 精确命中一批文章 id，优先于任何范围条件。
 	IDs []int64
 	// FeedID 限定单个订阅源。<=0 表示不按源限定。
 	FeedID int64
-	// FolderID 限定单个分组下的全部源。<=0 表示不按分组限定。
-	FolderID int64
 	// Starred 是可叠加的附加过滤：nil 不限制，true 只标星标，false 只标未星标。
 	Starred *bool
 }
@@ -112,11 +110,6 @@ func (s *Store) MarkRead(ctx context.Context, scope ReadScope) (int64, error) {
 	case scope.FeedID > 0:
 		where = append(where, "feed_id = ?")
 		args = append(args, scope.FeedID)
-	case scope.FolderID > 0:
-		// 用子查询而不是 JOIN：UPDATE 里带 JOIN 要写 modernc 不保证支持的语法，
-		// 子查询在任何 SQLite 上都一样。
-		where = append(where, "feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)")
-		args = append(args, scope.FolderID)
 	}
 
 	if scope.Starred != nil {

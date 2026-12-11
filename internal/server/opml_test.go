@@ -53,22 +53,17 @@ func findOutline(outlines []opmlOutline, text string) (opmlOutline, bool) {
 	return opmlOutline{}, false
 }
 
-// TestExportOPML 覆盖导出的形状：head 有 title/dateCreated、分组是嵌套 outline、
-// 未分组源在 body 顶层、响应头是「下载一个 .opml 文件」。
+// TestExportOPML 覆盖导出的形状：head 有 title/dateCreated、所有源平铺在 body 顶层、
+// 响应头是「下载一个 .opml 文件」。
+//
+// 「平铺」是产品决策的直接结果：分组功能删掉之后，导出再输出嵌套 outline
+// 会让导进别的阅读器的文件凭空多出一层分组。
 func TestExportOPML(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
-	ctx := context.Background()
 
-	tech, err := st.CreateFolder(ctx, "技术")
-	if err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
 	// 标题里带 & 与尖括号：手拼 XML 一定会在这里翻车，用 encoding/xml 才不会。
 	const trickyTitle = "带 & 和 <尖括号> 的标题"
-	grouped := mustCreateSettingsFeed(t, st, "https://example.com/feed?a=1&b=2", trickyTitle)
-	if _, err := st.UpdateFeed(ctx, grouped.ID, store.FeedUpdate{FolderID: &tech.ID}); err != nil {
-		t.Fatalf("把源挂到分组失败: %v", err)
-	}
+	first := mustCreateSettingsFeed(t, st, "https://example.com/feed?a=1&b=2", trickyTitle)
 	loose := mustCreateSettingsFeed(t, st, "https://loose.example.com/rss.xml", "散源")
 
 	rec := getOPML(t, srv)
@@ -95,31 +90,28 @@ func TestExportOPML(t *testing.T) {
 		t.Fatal("head 里应有 dateCreated")
 	}
 
-	group, ok := findOutline(doc.Body.Outlines, "技术")
+	// 两个源都必须是 body 的直接子节点，谁也不许被包进分组。
+	if len(doc.Body.Outlines) != 2 {
+		t.Fatalf("body 顶层应有 2 个源，实际 %d：%+v", len(doc.Body.Outlines), doc.Body.Outlines)
+	}
+	tricky, ok := findOutline(doc.Body.Outlines, trickyTitle)
 	if !ok {
-		t.Fatalf("body 顶层应有「技术」分组，实际 %+v", doc.Body.Outlines)
+		t.Fatalf("body 顶层应有标题为 %q 的源，实际 %+v", trickyTitle, doc.Body.Outlines)
 	}
-	if len(group.Outlines) != 1 {
-		t.Fatalf("「技术」分组应有 1 个源，实际 %d", len(group.Outlines))
-	}
-	if got := group.Outlines[0].XMLURL; got != grouped.URL {
-		t.Fatalf("组内源的 xmlUrl 应为 %q，实际 %q", grouped.URL, got)
-	}
-	// title 里的特殊字符必须原样还原（说明走了转义而不是被吃掉）。
-	if got := group.Outlines[0].Text; got != trickyTitle {
-		t.Fatalf("标题应原样保留，实际 %q", got)
+	if got := tricky.XMLURL; got != first.URL {
+		t.Fatalf("源的 xmlUrl 应为 %q，实际 %q", first.URL, got)
 	}
 	// 没有 site_url 时不该输出 htmlUrl。
-	if got := group.Outlines[0].HTMLURL; got != "" {
+	if got := tricky.HTMLURL; got != "" {
 		t.Fatalf("site_url 为空时不该输出 htmlUrl，实际 %q", got)
 	}
 
 	looseOutline, ok := findOutline(doc.Body.Outlines, "散源")
 	if !ok {
-		t.Fatalf("未分组的源应放在 body 顶层，实际 %+v", doc.Body.Outlines)
+		t.Fatalf("body 顶层应有「散源」，实际 %+v", doc.Body.Outlines)
 	}
 	if looseOutline.XMLURL != loose.URL {
-		t.Fatalf("未分组源的 xmlUrl 应为 %q，实际 %q", loose.URL, looseOutline.XMLURL)
+		t.Fatalf("散源的 xmlUrl 应为 %q，实际 %q", loose.URL, looseOutline.XMLURL)
 	}
 	if len(looseOutline.Outlines) != 0 {
 		t.Fatal("源节点不该带子 outline")
@@ -127,19 +119,12 @@ func TestExportOPML(t *testing.T) {
 }
 
 // TestOPMLRoundTrip 是这一组里最重要的一条：导出的文件必须能被自己导入，
-// 且分组嵌套、标题、地址全部还原。
+// 且源数、标题、地址全部还原。
 func TestOPMLRoundTrip(t *testing.T) {
 	source, sourceStore := newSettingsTestServer(t)
 	ctx := context.Background()
 
-	tech, err := sourceStore.CreateFolder(ctx, "技术")
-	if err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
-	grouped := mustCreateSettingsFeed(t, sourceStore, "https://grouped.example.com/feed", "组内源")
-	if _, err := sourceStore.UpdateFeed(ctx, grouped.ID, store.FeedUpdate{FolderID: &tech.ID}); err != nil {
-		t.Fatalf("把源挂到分组失败: %v", err)
-	}
+	mustCreateSettingsFeed(t, sourceStore, "https://grouped.example.com/feed", "组内源")
 	mustCreateSettingsFeed(t, sourceStore, "https://loose.example.com/rss.xml", "散源")
 
 	exported := getOPML(t, source)
@@ -153,7 +138,7 @@ func TestOPMLRoundTrip(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("导入应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
-	for _, want := range []string{`"imported":2`, `"skipped":0`, `"failed":0`, `"folders":1`} {
+	for _, want := range []string{`"imported":2`, `"skipped":0`, `"failed":0`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("导入结果应包含 %q，实际 %s", want, rec.Body.String())
 		}
@@ -178,39 +163,20 @@ func TestOPMLRoundTrip(t *testing.T) {
 	if imported.Title != "组内源" {
 		t.Fatalf("标题应为「组内源」，实际 %q", imported.Title)
 	}
-	if imported.FolderID == nil {
-		t.Fatal("组内源应带上分组")
-	}
 	if imported.IntervalMin != store.DefaultIntervalMin || imported.MaxEntries != store.DefaultMaxEntries {
 		t.Fatalf("间隔与上限应取默认值，实际 %d / %d", imported.IntervalMin, imported.MaxEntries)
 	}
 
-	loose, ok := byURL["https://loose.example.com/rss.xml"]
-	if !ok {
+	if _, ok := byURL["https://loose.example.com/rss.xml"]; !ok {
 		t.Fatalf("散源没有导入：%+v", byURL)
 	}
-	if loose.FolderID != nil {
-		t.Fatal("散源不该被塞进分组")
-	}
 
-	// 分组名要对上（而不是建了一个叫别的名字的组）。
-	folders, err := targetStore.ListFolders(ctx)
-	if err != nil {
-		t.Fatalf("读取导入后的分组失败: %v", err)
-	}
-	if len(folders) != 1 || folders[0].Name != "技术" {
-		t.Fatalf("应只建一个名为「技术」的分组，实际 %+v", folders)
-	}
-	if folders[0].ID != *imported.FolderID {
-		t.Fatal("源挂的分组不是导入时建的那个")
-	}
-
-	// 再导一次同样的文件：全部计入跳过，不会重复建源也不会重复建组。
+	// 再导一次同样的文件：全部计入跳过，不会重复建源。
 	again := postOPML(t, target, exported.Body.String())
 	if again.Code != http.StatusOK {
 		t.Fatalf("重复导入应 200，实际 %d", again.Code)
 	}
-	for _, want := range []string{`"imported":0`, `"skipped":2`, `"folders":0`} {
+	for _, want := range []string{`"imported":0`, `"skipped":2`} {
 		if !strings.Contains(again.Body.String(), want) {
 			t.Fatalf("重复导入应包含 %q，实际 %s", want, again.Body.String())
 		}
@@ -300,54 +266,40 @@ func TestImportOPMLFillsSiteURL(t *testing.T) {
 	}
 }
 
-// TestImportOPMLReusesExistingFolder 盯住「分组按名字复用、大小写不敏感」：
-// 已经有一个「技术」时，导入里的「技术」与「技术 」（含尾随空格）都该复用它。
-func TestImportOPMLReusesExistingFolder(t *testing.T) {
+// TestImportOPMLFlattensNestedGroups 盯住「嵌套分组一律丢弃」：
+// 别人家的 OPML 常把源嵌在一层甚至三层分组里，递归必须一直走到底，
+// 但分组关系不再保留 —— 竹简没有分组这个功能了。
+func TestImportOPMLFlattensNestedGroups(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	ctx := context.Background()
-
-	existing, err := st.CreateFolder(ctx, "Tech")
-	if err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
 
 	opmlText := `<?xml version="1.0" encoding="UTF-8"?>
 <opml version="2.0"><head><title>t</title></head><body>
   <outline text="tech">
     <outline type="rss" text="A" xmlUrl="https://a.example.com/feed"/>
+    <outline text="deep">
+      <outline type="rss" text="B" xmlUrl="https://b.example.com/feed"/>
+    </outline>
   </outline>
-  <outline text=" Tech ">
-    <outline type="rss" text="B" xmlUrl="https://b.example.com/feed"/>
-  </outline>
+  <outline type="rss" text="C" xmlUrl="https://c.example.com/feed"/>
 </body></opml>`
 
 	rec := postOPML(t, srv, opmlText)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("导入应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"folders":0`) {
-		t.Fatalf("大小写不同 / 带空格的分组名不该新建分组，实际 %s", rec.Body.String())
-	}
-
-	folders, err := st.ListFolders(ctx)
-	if err != nil {
-		t.Fatalf("读取分组失败: %v", err)
-	}
-	if len(folders) != 1 {
-		t.Fatalf("应仍只有 1 个分组，实际 %+v", folders)
+	for _, want := range []string{`"imported":3`, `"failed":0`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("导入结果应包含 %q，实际 %s", want, rec.Body.String())
+		}
 	}
 
 	feeds, err := st.ListFeeds(ctx)
 	if err != nil {
 		t.Fatalf("读取订阅源失败: %v", err)
 	}
-	if len(feeds) != 2 {
-		t.Fatalf("应导入 2 个源，实际 %d", len(feeds))
-	}
-	for _, f := range feeds {
-		if f.FolderID == nil || *f.FolderID != existing.ID {
-			t.Fatalf("源 %q 应挂在已有分组 %d 上，实际 %v", f.URL, existing.ID, f.FolderID)
-		}
+	if len(feeds) != 3 {
+		t.Fatalf("三个层级的源都该导入，实际 %d 个：%+v", len(feeds), feeds)
 	}
 }
 

@@ -69,6 +69,12 @@ const (
 
 	// maxErrLen 是 feeds.last_error 的长度上限。
 	maxErrLen = 300
+
+	// filterLogSamples / filterLogTitleBytes 控制「按关键字过滤」那条日志的体量：
+	// 最多记 3 条样本、标题截到 40 字节（truncate 会在 rune 边界收口），
+	// 够定位「关键字设太宽」又不至于刷屏。
+	filterLogSamples    = 3
+	filterLogTitleBytes = 40
 )
 
 // backoff 是连续失败后的等待时间（PLAN §2 #4：5m → 10m → 30m → 2h 封顶）。
@@ -227,7 +233,21 @@ func (r *Runner) SyncFeed(ctx context.Context, f store.Feed) (int, error) {
 	}
 
 	items := ingest.Items(result.Feed, result.FeedURL, now)
-	// 先丢掉「比保留窗口最旧一条还旧」的文章，再入库。
+
+	// 先按全局关键字丢弃一遍（标题或正文命中即整条不要）。
+	//
+	// 放在入库之前、保留窗口过滤之前：命中关键字的条目连「写进库再删」这一步
+	// 都不该走到，否则 inserted 会把它们算进去，前端据此弹「新增 N 篇」而列表
+	// 里一篇都没有 —— 与 PLAN §5.6 第四条要避免的是同一类用户可见失真。
+	//
+	// 已知取舍（写在这里，避免以后被当成 bug 修）：
+	//   - 只拦**新入库**的文章。已经在库里的旧文章不会被删，用户改了关键字
+	//     之后不会看到文章突然消失；要清掉历史内容请用设置页的手动清理。
+	//   - 正文只取源给的 summary/content。按需全文抓取（readability）拿到的
+	//     正文不再二次过滤，因为那时文章已经入库、用户已经点开在读它了。
+	items, filtered := r.dropFiltered(ctx, f, items)
+
+	// 再丢掉「比保留窗口最旧一条还旧」的文章。
 	// 顺序不能反：这批文章插进去也会被下面那步裁旧删掉，用户看不到。
 	items, dropped := r.dropBeyondRetention(ctx, f, items)
 	inserted, err := r.store.InsertEntries(ctx, f.ID, items)
@@ -257,8 +277,87 @@ func (r *Runner) SyncFeed(ctx context.Context, f store.Feed) (int, error) {
 	}
 
 	r.log.Info("抓取完成", "feed", f.ID, "url", safeURL(f.URL), "inserted", inserted,
-		"items", len(items)+dropped, "dropped", dropped)
+		"items", len(items)+dropped+filtered, "dropped", dropped, "filtered", filtered)
 	return inserted, nil
+}
+
+// dropFiltered 丢掉标题或正文命中全局关键字的条目，返回保留部分与被过滤条数。
+//
+// 每轮抓取只读一次关键字（不是每条读一次）：配置很小，但一个源一轮几十条，
+// 每条都去查库会把「一次抓取一次往返」变成几十次。
+//
+// 失败策略是「宁可多入库」：读配置失败只 Warn 并原样返回，绝不因为一次配置
+// 读取失败就把整轮文章丢掉。反过来（失败就全丢）在磁盘瞬时抖动时会静默
+// 吞掉新文章，而且用户完全无法察觉。
+func (r *Runner) dropFiltered(ctx context.Context, f store.Feed, items []store.Entry) ([]store.Entry, int) {
+	if len(items) == 0 {
+		return items, 0
+	}
+
+	keywords, err := r.store.GetFilterKeywords(ctx)
+	if err != nil {
+		r.log.Warn("读取关键字过滤设置失败，本轮跳过过滤", "feed", f.ID, "err", err)
+		return items, 0
+	}
+	if len(keywords) == 0 {
+		return items, 0
+	}
+
+	kept := make([]store.Entry, 0, len(items))
+	samples := make([]string, 0, filterLogSamples)
+	filtered := 0
+	for _, item := range items {
+		keyword := matchedKeyword(item, keywords)
+		if keyword == "" {
+			kept = append(kept, item)
+			continue
+		}
+		filtered++
+		// 只留前几条样本：定位「是不是关键字设太宽」靠一两个例子就够，
+		// 全量打出来会让一条日志变成几十行。
+		if len(samples) < filterLogSamples {
+			samples = append(samples, keyword+" ← "+truncate(item.Title, filterLogTitleBytes))
+		}
+	}
+	if filtered > 0 {
+		r.log.Info("按关键字过滤文章", "feed", f.ID, "url", safeURL(f.URL),
+			"filtered", filtered, "matched", strings.Join(samples, " | "))
+	}
+	return kept, filtered
+}
+
+// matchedKeyword 返回命中的那个关键字，没命中返回空串。
+//
+// 匹配位置：标题，或正文的纯文本形式（ingest.PlainText 去标签 + 反转义 + 折叠空白）。
+// 只比对正文的文本、不比对 HTML 源码，理由见 ingest.PlainText 的注释。
+//
+// 正文的纯文本是惰性计算的：标题命中时直接返回，省掉一次对整篇 HTML 的清洗 ——
+// 一个源一轮几十条，这一步的省与不省是能测出来的差别。
+func matchedKeyword(item store.Entry, keywords []string) string {
+	title := strings.ToLower(item.Title)
+	for _, keyword := range keywords {
+		k := strings.ToLower(strings.TrimSpace(keyword))
+		if k == "" {
+			// 空关键字等于「匹配一切」，绝不能生效（NormalizeKeywords 已经滤掉，
+			// 这里再兜一层是因为过滤规则的代价是「丢文章」，值得两道锁）。
+			continue
+		}
+		if strings.Contains(title, k) {
+			return keyword
+		}
+	}
+
+	body := strings.ToLower(ingest.PlainText(item.Summary))
+	for _, keyword := range keywords {
+		k := strings.ToLower(strings.TrimSpace(keyword))
+		if k == "" {
+			continue
+		}
+		if strings.Contains(body, k) {
+			return keyword
+		}
+	}
+	return ""
 }
 
 // trimEntries 按源自己的 max_entries 裁一次旧，供抓取成功与 304 两条路径共用。

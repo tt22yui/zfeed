@@ -1,7 +1,8 @@
 {{define "stream"}}
+{{/* data-* 是给 app.js 拼「加载更多 / 刷新列表」用的同一份筛选条件。
+     data-* 与 store.Filter 的字段一一对应，没有多余的维度。 */}}
 <ul class="items" id="entry-list"
     data-feed-id="{{.Filter.FeedID}}"
-    data-folder-id="{{.Filter.FolderID}}"
     data-unread="{{if .Filter.Unread}}1{{end}}"
     data-starred="{{if .Filter.Starred}}1{{end}}"
     data-limit="{{.Filter.Limit}}">{{template "entry-items" .}}
@@ -15,7 +16,7 @@
   <p class="empty-title">{{.EmptyTitle}}</p>
   <p class="empty-text">{{.EmptyText}}</p>
   {{if and (eq .View "all") (not .Feeds)}}
-  <button class="btn-primary" type="button" data-action="add-feed">添加订阅</button>
+  <button class="btn btn-primary" type="button" data-action="add-feed">添加订阅</button>
   {{end}}
 </div>
 {{end}}

@@ -199,7 +199,7 @@ func TestQAPatchEntryUnreadCountMatchesRawSQL(t *testing.T) {
 }
 
 // TestQATrimAfterPatchKeepsAllCountsConsistent 是 A2：
-// 上限 60→50 且被删的 10 行里有 5 行已读时，
+// 上限 100→50 且被删的 10 行里有 5 行已读时，
 // PATCH 响应 / 左栏三个数 / ListFeeds / 裸 SQL 四者必须完全一致。
 func TestQATrimAfterPatchKeepsAllCountsConsistent(t *testing.T) {
 	srv, st, dbPath := newSettingsTestServerWithDB(t)
@@ -210,6 +210,16 @@ func TestQATrimAfterPatchKeepsAllCountsConsistent(t *testing.T) {
 		items[i] = mkEntry(i, fmt.Sprintf("g%02d", i), fmt.Sprintf("https://example.com/p/%02d", i))
 	}
 	feed, ids := mustFeedWithEntries(t, st, "https://example.com/trim60.xml", "裁旧源", items)
+
+	// 显式把上限设成 100 再缩到 50。
+	//
+	// 必须显式设：默认值已经是 50，直接 PATCH 50 属于「没变」，不会触发裁剪，
+	// 这条用例就退化成「什么都没发生也能过」。100 是合法档位，60 条 < 100，
+	// 前置状态自洽（不是「库里已经超上限」这种脏数据）。
+	high := 100
+	if _, err := st.UpdateFeed(ctx, feed.ID, store.FeedUpdate{MaxEntries: &high}); err != nil {
+		t.Fatalf("把上限设成 100 失败: %v", err)
+	}
 
 	// mkEntry(index) 的 published_at 随 index 递减，所以 index 越大越旧；
 	// 裁旧窗口是「最近 50 条」，将被删除的是 ids[50..59]（全部未读）。
@@ -345,17 +355,20 @@ func TestQAMarkReadUpdatedIsExactTransitionCount(t *testing.T) {
 }
 
 // TestQAMarkReadScopePriority 是 A4：范围优先级与破坏性误操作的防护。
+//
+// 分组删掉之后范围只剩三层：`ids` > `feedId` > 全库。原来那两条
+// 「feedId + folderId 同时给 → 400 ambiguous_scope」「folderId 为 -1 → 400」
+// 随分组一起消失（接口不再有 folderId 这个字段，给了也不会被解析），
+// 剩下的这两条覆盖的仍然是同一件事：**精确集合优先，非法 id 绝不退化成全库**。
 func TestQAMarkReadScopePriority(t *testing.T) {
 	srv, st, dbPath := newSettingsTestServerWithDB(t)
-	folderID := mustCreateFolder(t, dbPath, "技术")
 
-	inFeed, inIDs := mustFeedWithEntries(t, st, "https://in.example.com/feed", "组内源", []store.Entry{
+	inFeed, inIDs := mustFeedWithEntries(t, st, "https://in.example.com/feed", "目标源", []store.Entry{
 		mkEntry(0, "i0", "https://in.example.com/0"),
 		mkEntry(1, "i1", "https://in.example.com/1"),
 	})
-	mustSetFeedFolder(t, dbPath, inFeed.ID, folderID)
 
-	_, outIDs := mustFeedWithEntries(t, st, "https://out.example.com/feed", "组外源", []store.Entry{
+	_, outIDs := mustFeedWithEntries(t, st, "https://out.example.com/feed", "旁观源", []store.Entry{
 		mkEntry(0, "o0", "https://out.example.com/0"),
 		mkEntry(1, "o1", "https://out.example.com/1"),
 	})
@@ -380,23 +393,7 @@ func TestQAMarkReadScopePriority(t *testing.T) {
 			t.Fatalf("未读总数应只减少 1（%d→%d）", before, after)
 		}
 		if mustEntry(t, st, inIDs[0]).IsRead {
-			t.Fatalf("组内源不该被波及：%d 已被标已读", inIDs[0])
-		}
-	})
-
-	t.Run("feedId 与 folderId 同时给必须 400", func(t *testing.T) {
-		before := qaScalar(t, dbPath, `SELECT COUNT(*) FROM entries WHERE is_read = 0`)
-
-		rec := doWrite(t, srv, http.MethodPost, "/api/entries/mark-read",
-			fmt.Sprintf(`{"feedId":%d,"folderId":%d}`, inFeed.ID, folderID))
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("应 400，实际 %d：%s", rec.Code, rec.Body.String())
-		}
-		if body := qaDecodeAPIError(t, rec.Body.String()); body.Code != "ambiguous_scope" {
-			t.Fatalf("错误码应为 ambiguous_scope，实际 %q", body.Code)
-		}
-		if after := qaScalar(t, dbPath, `SELECT COUNT(*) FROM entries WHERE is_read = 0`); after != before {
-			t.Fatalf("400 请求不该改任何行：未读 %d→%d", before, after)
+			t.Fatalf("目标源不该被波及：%d 已被标已读", inIDs[0])
 		}
 	})
 
@@ -406,7 +403,6 @@ func TestQAMarkReadScopePriority(t *testing.T) {
 	}{
 		{name: "feedId 为 -1", body: `{"feedId":-1}`},
 		{name: "feedId 为 0", body: `{"feedId":0}`},
-		{name: "folderId 为 -1", body: `{"folderId":-1}`},
 	} {
 		t.Run(tc.name+" 必须 400 且不误标全库", func(t *testing.T) {
 			before := qaScalar(t, dbPath, `SELECT COUNT(*) FROM entries WHERE is_read = 0`)
@@ -1490,12 +1486,14 @@ func TestQATrimStarredExempt(t *testing.T) {
 	oldestGUID := fmt.Sprintf("g%04d", total-1)
 	qaExec(t, dbPath, `UPDATE entries SET is_starred = 1 WHERE feed_id = ? AND guid = ?`, f.ID, oldestGUID)
 
-	removed, err := st.TrimEntries(ctx, f.ID, 60)
+	// 上限取档位值 50（20/50/100/200 四档之一）：写 60 会被 NormalizeMaxEntries
+	// 吸附成 50，用例里的算式就和用户设的值对不上了。
+	removed, err := st.TrimEntries(ctx, f.ID, 50)
 	if err != nil {
 		t.Fatalf("TrimEntries 失败: %v", err)
 	}
-	// 窗口 60 条 + 1 条窗口外的星标豁免 → 应删 200-60-1 = 139 行。
-	if want := total - 60 - 1; removed != int64(want) {
+	// 窗口 50 条 + 1 条窗口外的星标豁免 → 应删 200-50-1 = 149 行。
+	if want := total - 50 - 1; removed != int64(want) {
 		t.Fatalf("应删掉 %d 行，实际 %d（星标被误删会少于这个数）", want, removed)
 	}
 
@@ -1503,31 +1501,31 @@ func TestQATrimStarredExempt(t *testing.T) {
 		f.ID, oldestGUID); got != 1 {
 		t.Fatal("星标文章必须豁免裁旧，实际已被删除")
 	}
-	// 60 条窗口 + 1 条豁免的星标 = 61。
-	if got := qaTotal(t, dbPath, f.ID); got != 61 {
-		t.Fatalf("保留窗口 60 + 1 篇豁免星标应为 61 行，实际 %d", got)
+	// 50 条窗口 + 1 条豁免的星标 = 51。
+	if got := qaTotal(t, dbPath, f.ID); got != 51 {
+		t.Fatalf("保留窗口 50 + 1 篇豁免星标应为 51 行，实际 %d", got)
 	}
 
 	// 再跑一轮：不该有任何变化（没有重插重删）。
-	removed2, err := st.TrimEntries(ctx, f.ID, 60)
+	removed2, err := st.TrimEntries(ctx, f.ID, 50)
 	if err != nil {
 		t.Fatalf("第二轮 TrimEntries 失败: %v", err)
 	}
 	if removed2 != 0 {
 		t.Fatalf("第二轮不该再删任何行，实际 %d", removed2)
 	}
-	if got := qaTotal(t, dbPath, f.ID); got != 61 {
-		t.Fatalf("第二轮后仍应是 61 行，实际 %d", got)
+	if got := qaTotal(t, dbPath, f.ID); got != 51 {
+		t.Fatalf("第二轮后仍应是 51 行，实际 %d", got)
 	}
 
-	// 重复入库同一批：被裁掉的 139 行会被重新插入（这是裁旧的必然结果），
+	// 重复入库同一批：被裁掉的 149 行会被重新插入（这是裁旧的必然结果），
 	// 但绝不能产生重复行 —— guid 唯一约束必须挡住。
 	again, err := st.InsertEntries(ctx, f.ID, items)
 	if err != nil {
 		t.Fatalf("重复入库失败: %v", err)
 	}
-	if again != 139 {
-		t.Fatalf("被裁掉的 139 行应被重新插入，实际 inserted=%d", again)
+	if again != 149 {
+		t.Fatalf("被裁掉的 149 行应被重新插入，实际 inserted=%d", again)
 	}
 	dup := qaScalar(t, dbPath, `
 		SELECT COUNT(*) FROM (
@@ -1540,12 +1538,12 @@ func TestQATrimStarredExempt(t *testing.T) {
 		t.Fatalf("重新入库后应回到 %d 行，实际 %d", total, got)
 	}
 
-	// 再裁一次必须又收敛到 61，星标仍然在。
-	if _, err := st.TrimEntries(ctx, f.ID, 60); err != nil {
+	// 再裁一次必须又收敛到 51，星标仍然在。
+	if _, err := st.TrimEntries(ctx, f.ID, 50); err != nil {
 		t.Fatalf("重新入库后裁旧失败: %v", err)
 	}
-	if got := qaTotal(t, dbPath, f.ID); got != 61 {
-		t.Fatalf("再次裁旧后应为 61 行，实际 %d", got)
+	if got := qaTotal(t, dbPath, f.ID); got != 51 {
+		t.Fatalf("再次裁旧后应为 51 行，实际 %d", got)
 	}
 	if got := qaScalar(t, dbPath, `SELECT COUNT(*) FROM entries WHERE feed_id = ? AND guid = ?`,
 		f.ID, oldestGUID); got != 1 {

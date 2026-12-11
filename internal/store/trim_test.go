@@ -260,12 +260,12 @@ func TestTrimEntriesEarlyReturn(t *testing.T) {
 		t.Fatalf("不应有行被删，实际剩 %d 条", got)
 	}
 
-	// 小于上限（maxEntries 被夹到 50 后仍大于实际行数）。
+	// 小于上限：10 条、上限 20，窗口远没满。
 	small := mustCreateFeed(t, st, "https://example.com/small.xml")
-	if _, err := st.InsertEntries(ctx, small.ID, mkSizedEntries(30)); err != nil {
+	if _, err := st.InsertEntries(ctx, small.ID, mkSizedEntries(10)); err != nil {
 		t.Fatalf("入库失败: %v", err)
 	}
-	removed, err = st.TrimEntries(ctx, small.ID, 100)
+	removed, err = st.TrimEntries(ctx, small.ID, 20)
 	if err != nil {
 		t.Fatalf("裁旧失败: %v", err)
 	}
@@ -273,13 +273,21 @@ func TestTrimEntriesEarlyReturn(t *testing.T) {
 		t.Fatalf("行数小于上限时不该删除，实际删了 %d 条", removed)
 	}
 
-	// 非法上限走 ClampMaxEntries：传 10 会被夹到 50，所以 50 条一行不删。
-	removed, err = st.TrimEntries(ctx, f.ID, 10)
+	// 非法上限走 NormalizeMaxEntries：传 10 会被吸附到 20，
+	// 而 small 里只有 10 条，所以一行不删。
+	//
+	// 这里刻意用「10 条库 + 传 10」而不是「50 条库 + 传 10」：
+	// 前者才是提前返回的真场景（COUNT 已经能判定不必删），
+	// 后者会把用例变成「吸附值算错了才失败」，测的东西跑偏。
+	removed, err = st.TrimEntries(ctx, small.ID, 10)
 	if err != nil {
 		t.Fatalf("裁旧失败: %v", err)
 	}
 	if removed != 0 {
-		t.Fatalf("maxEntries=10 应被夹到 50，不该删除，实际删了 %d 条", removed)
+		t.Fatalf("maxEntries=10 应被吸附到 20（10 条 < 20），不该删除，实际删了 %d 条", removed)
+	}
+	if got := countEntries(t, st, small.ID); got != 10 {
+		t.Fatalf("吸附后仍不该删行，实际剩 %d 条", got)
 	}
 
 	// 非法 feedID 是空操作，不报错也不删任何东西。

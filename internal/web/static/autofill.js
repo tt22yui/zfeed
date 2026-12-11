@@ -12,7 +12,7 @@
 //   3. 失焦时再加回来（下次加载继续防）。
 //
 // 用 focusin / focusout 委托而不是逐个绑定：设置页的行由服务端渲染，
-// 「新建分组」之类的输入框也可能在将来动态出现，一个 document 监听器覆盖全部。
+// 页面上那几个常驻输入框（添加订阅、关键字、表格里的就地编辑）全在一处覆盖。
 //
 // 关于移动端键盘：readonly 输入框在 iOS Safari / Android Chrome 上仍是可聚焦的
 // （disabled 才不行），聚焦后同步移除 readonly，键盘照常弹出。若某些输入法
@@ -69,7 +69,7 @@
 
   // 首帧兜底：模板里已经写了 readonly，这里再补一遍，防止将来有人加输入框忘了写。
   // 注意 change 是**先于** blur / focusout 触发的，所以设置页那几个
-  // 「change 即提交」的输入框（标题、分组名、间隔、上限）不受影响：
+  // 「change 即提交」的输入框（标题、间隔、上限）不受影响：
   // 提交时输入框仍是可编辑状态，等它读完了 value 我们才把 readonly 加回去。
   function armAll() {
     var inputs = document.querySelectorAll(SELECTOR);

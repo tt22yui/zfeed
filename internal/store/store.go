@@ -93,7 +93,6 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 // Counts 侧栏与列表头需要的最小统计。
 type Counts struct {
 	Feeds   int
-	Folders int
 	Total   int
 	Unread  int
 	Starred int
@@ -105,11 +104,10 @@ func (s *Store) LoadCounts(ctx context.Context) (Counts, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM feeds),
-			(SELECT COUNT(*) FROM folders),
 			(SELECT COUNT(*) FROM entries),
 			(SELECT COUNT(*) FROM entries WHERE is_read = 0),
 			(SELECT COUNT(*) FROM entries WHERE is_starred = 1)
-	`).Scan(&c.Feeds, &c.Folders, &c.Total, &c.Unread, &c.Starred)
+	`).Scan(&c.Feeds, &c.Total, &c.Unread, &c.Starred)
 	if err != nil {
 		return Counts{}, fmt.Errorf("统计计数: %w", err)
 	}

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/tt22yui/zfeed/internal/store"
 )
@@ -58,7 +57,12 @@ type opmlBody struct {
 	Outlines []opmlOutline `xml:"outline"`
 }
 
-// opmlOutline 既表示分组也表示订阅源：有 xmlUrl 的是源，没有的是分组名。
+// opmlOutline 是 body 下的一个 outline。
+//
+// 导出时只会写出「源」这一种（竹简没有分组，见 handleExportOPML）；
+// 但**读取**必须仍然认「分组」这一种：别的阅读器导出的文件里，源是嵌在
+// 一层甚至三层分组 outline 里的，不认嵌套就会漏掉绝大多数源。
+// 所以结构上保留了 Outlines（只用于解析），导入时把嵌套关系整层丢掉。
 //
 // xmlUrl / htmlUrl 各留两个字段（XMLURL 与 XMLURLLower），是因为 encoding/xml
 // 的属性名匹配**区分大小写**，而现实里的导出工具并不统一：有的写 xmlUrl
@@ -69,11 +73,14 @@ type opmlOutline struct {
 	Title string `xml:"title,attr,omitempty"`
 	Type  string `xml:"type,attr,omitempty"`
 
-	XMLURL       string        `xml:"xmlUrl,attr,omitempty"`
-	XMLURLLower  string        `xml:"xmlurl,attr,omitempty"`
-	HTMLURL      string        `xml:"htmlUrl,attr,omitempty"`
-	HTMLURLLower string        `xml:"htmlurl,attr,omitempty"`
-	Outlines     []opmlOutline `xml:"outline,omitempty"`
+	XMLURL       string `xml:"xmlUrl,attr,omitempty"`
+	XMLURLLower  string `xml:"xmlurl,attr,omitempty"`
+	HTMLURL      string `xml:"htmlUrl,attr,omitempty"`
+	HTMLURLLower string `xml:"htmlurl,attr,omitempty"`
+
+	// Outlines 只在解析别人的文件时有值：嵌套的子 outline。
+	// 导出永远为空（omitempty）。
+	Outlines []opmlOutline `xml:"outline,omitempty"`
 }
 
 // feedURL 返回 outline 里的订阅地址（兼容两种大小写写法），空表示这是分组。
@@ -105,7 +112,8 @@ func (o opmlOutline) displayName() string {
 
 // handleExportOPML 导出全部订阅源为 OPML 2.0（PLAN §6 `GET /api/opml`）。
 //
-// 分组用嵌套 outline 表达、未分组源放在 body 顶层，这是所有阅读器都认的形状。
+// 所有源平铺在 body 顶层：分组功能已经删掉（产品决策「只做轻量化」），
+// 再输出嵌套 outline 只会让别的阅读器导入后凭空多出一层分组。
 // 用 encoding/xml 生成而不是手拼字符串：站点标题里带 `&`、`<`、引号是常态，
 // 手拼一定会漏转义。
 func (s *Server) handleExportOPML(w http.ResponseWriter, r *http.Request) {
@@ -118,34 +126,11 @@ func (s *Server) handleExportOPML(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	folders, err := s.store.ListFolders(ctx)
-	if err != nil {
-		s.log.Error("导出 OPML 时读取分组失败", "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
 
-	byFolder := make(map[int64][]opmlOutline, len(folders))
-	ungrouped := make([]opmlOutline, 0, len(feeds))
+	outlines := make([]opmlOutline, 0, len(feeds))
 	for _, f := range feeds {
-		outline := newFeedOutline(f)
-		if f.FolderID != nil && *f.FolderID > 0 {
-			byFolder[*f.FolderID] = append(byFolder[*f.FolderID], outline)
-			continue
-		}
-		ungrouped = append(ungrouped, outline)
+		outlines = append(outlines, newFeedOutline(f))
 	}
-
-	outlines := make([]opmlOutline, 0, len(folders)+len(ungrouped))
-	for _, folder := range folders {
-		// 空分组也导出：分组本身是用户手建的结构，导回别的阅读器时应该还在。
-		outlines = append(outlines, opmlOutline{
-			Text:     folder.Name,
-			Title:    folder.Name,
-			Outlines: byFolder[folder.ID],
-		})
-	}
-	outlines = append(outlines, ungrouped...)
 
 	doc := opmlDocument{
 		Version: "2.0",
@@ -255,34 +240,26 @@ func (s *Server) handleImportOPML(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), opmlImportTimeout)
 	defer cancel()
 
-	importer, err := newOPMLImporter(ctx, s)
-	if err != nil {
-		s.log.Error("导入 OPML 时读取现有分组失败", "err", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "读取现有分组失败")
-		return
-	}
-	importer.walk(doc.Body.Outlines, 0)
+	importer := newOPMLImporter(ctx, s)
+	importer.walk(doc.Body.Outlines)
 
 	s.log.Info("导入 OPML 完成",
 		"imported", importer.stats.Imported,
 		"skipped", importer.stats.Skipped,
-		"failed", importer.stats.Failed,
-		"folders", importer.stats.Folders)
+		"failed", importer.stats.Failed)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"imported": importer.stats.Imported,
 		"skipped":  importer.stats.Skipped,
 		"failed":   importer.stats.Failed,
-		"folders":  importer.stats.Folders,
 	})
 }
 
-// opmlImportStats 是一次导入的四个计数，直接就是响应体。
+// opmlImportStats 是一次导入的三个计数，直接就是响应体。
 type opmlImportStats struct {
 	Imported int
 	Skipped  int
 	Failed   int
-	Folders  int
 }
 
 // opmlImporter 持有一次导入的可变状态。
@@ -293,72 +270,31 @@ type opmlImporter struct {
 	srv *Server
 	ctx context.Context
 
-	// folderIDs 是「小写分组名 → 分组 id」的缓存。
-	// 先装现有分组，本次新建的也写进来，所以同一个名字只会建一次。
-	folderIDs map[string]int64
-
 	stats opmlImportStats
 }
 
-// newOPMLImporter 预载现有分组，构造导入器。
-func newOPMLImporter(ctx context.Context, s *Server) (*opmlImporter, error) {
-	folders, err := s.store.ListFolders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ids := make(map[string]int64, len(folders))
-	for _, f := range folders {
-		ids[strings.ToLower(strings.TrimSpace(f.Name))] = f.ID
-	}
-	return &opmlImporter{srv: s, ctx: ctx, folderIDs: ids}, nil
+// newOPMLImporter 构造导入器。
+func newOPMLImporter(ctx context.Context, s *Server) *opmlImporter {
+	return &opmlImporter{srv: s, ctx: ctx}
 }
 
-// walk 递归处理一层 outline，folderID 是这些 outline 所属的分组（0 = 未分组）。
+// walk 递归处理全部 outline，把所有源平铺导入。
 //
-// 「有 xmlUrl 的是源，没有的是分组」这条判定就是 OPML 的全部结构逻辑；
-// 其余（大小写变体、text/title 二选一）都在 opmlOutline 的方法里。
-func (im *opmlImporter) walk(outlines []opmlOutline, folderID int64) {
+// 嵌套里的分组成员关系一律丢弃：「有 xmlUrl 的是源，没有的是分组」这条判定
+// 仍然用来**找出**源（否则解析不了别人家的文件），但找出来之后不再往任何
+// 分组里挂 —— 竹简没有分组这个功能了。
+//
+// 递归仍然要保留：分组可能套好几层（有些导出工具会按「科技/前端/框架」三级
+// 嵌套），只看第一层会漏掉绝大多数源。
+func (im *opmlImporter) walk(outlines []opmlOutline) {
 	for _, outline := range outlines {
-		current := folderID
-
 		if feedURL := outline.feedURL(); feedURL != "" {
-			im.importFeed(feedURL, outline.siteURL(), outline.displayName(), folderID)
-		} else if name := outline.displayName(); name != "" {
-			if id := im.ensureFolder(name); id > 0 {
-				current = id
-			}
+			im.importFeed(feedURL, outline.siteURL(), outline.displayName())
 		}
-
-		// 分组自己也可能带子 outline；源带子 outline（少见）时子项仍归父分组。
 		if len(outline.Outlines) > 0 {
-			im.walk(outline.Outlines, current)
+			im.walk(outline.Outlines)
 		}
 	}
-}
-
-// ensureFolder 按名字复用分组，没有才新建。返回 0 表示这个名字不可用（跳过）。
-func (im *opmlImporter) ensureFolder(name string) int64 {
-	clean := strings.TrimSpace(name)
-	// 名字空或超长就跳过这一层：让它的子项落到上一层分组里，而不是整份文件失败。
-	if clean == "" || utf8.RuneCountInString(clean) > store.MaxFolderNameLen {
-		im.srv.log.Warn("导入 OPML 时跳过不合法的分组名", "name", clean)
-		return 0
-	}
-
-	key := strings.ToLower(clean)
-	if id, ok := im.folderIDs[key]; ok {
-		return id
-	}
-
-	folder, err := im.srv.store.CreateFolder(im.ctx, clean)
-	if err != nil {
-		// 建分组失败不该中断整次导入：后面的源挂到未分组也还能用。
-		im.srv.log.Warn("导入 OPML 时创建分组失败", "name", clean, "err", err)
-		return 0
-	}
-	im.folderIDs[key] = folder.ID
-	im.stats.Folders++
-	return folder.ID
 }
 
 // importFeed 写入一个订阅源。重复地址计入 skipped，其他错误计入 failed，
@@ -366,7 +302,7 @@ func (im *opmlImporter) ensureFolder(name string) int64 {
 //
 // htmlURL 只用来填 feeds.site_url（抓 favicon 要用），缺失或非法都不影响入库：
 // 少一个图标远比「这个源导不进来」轻。
-func (im *opmlImporter) importFeed(rawURL, htmlURL, title string, folderID int64) {
+func (im *opmlImporter) importFeed(rawURL, htmlURL, title string) {
 	feedURL, err := normalizeFeedURL(rawURL)
 	if err != nil {
 		im.stats.Failed++
@@ -393,10 +329,6 @@ func (im *opmlImporter) importFeed(rawURL, htmlURL, title string, folderID int64
 	}
 	if feed.Title == "" {
 		feed.Title = feedHostTitle(feedURL)
-	}
-	if folderID > 0 {
-		id := folderID
-		feed.FolderID = &id
 	}
 
 	if _, err := im.srv.store.CreateFeed(im.ctx, feed); err != nil {

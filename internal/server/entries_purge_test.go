@@ -94,7 +94,7 @@ func TestPurgeEntriesModeAll(t *testing.T) {
 		t.Fatalf("清空后文章应为 0，实际 %d", counts.All)
 	}
 
-	// 订阅源不受影响（设置页文案承诺「订阅源与分组不受影响」）。
+	// 订阅源不受影响（设置页文案承诺「订阅源不受影响」；分组已删，文案随之收窄）。
 	feeds, err := st.ListFeeds(context.Background())
 	if err != nil {
 		t.Fatalf("读取订阅源失败: %v", err)

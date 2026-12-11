@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,11 +20,10 @@ type itemView struct {
 // filterView 是列表当前的过滤条件，渲染到 #entry-list 的 data-* 上，
 // 前端「加载更多」时读它来拼同样的查询串。
 type filterView struct {
-	FeedID   int64
-	FolderID int64
-	Unread   bool
-	Starred  bool
-	Limit    int
+	FeedID  int64
+	Unread  bool
+	Starred bool
+	Limit   int
 }
 
 // settingsFeedView 是设置页「订阅源」表格的一行。
@@ -38,42 +36,10 @@ type settingsFeedView struct {
 	URL         string
 	IntervalMin int
 	MaxEntries  int
-	UnreadCount int
 	// EntryCount 是该源的文章总数，删除确认要报准确数量。
 	EntryCount int
 	ErrorCount int
 	LastError  string
-
-	// FolderID 是当前所属分组，nil 表示未分组。
-	// 「分组」那一列的下拉框按它选默认项；0 与 nil 在这一列是同一件事
-	// （都渲染成「未分组」），见 FolderIDOrZero。
-	FolderID *int64
-
-	// LastFetchAt 是原始 RFC3339 UTC 串，写到 data-last-fetch，
-	// 供前端刷新成功后即时重算相对时间。
-	LastFetchAt string
-	// LastFetchRel 是服务端算好的相对文案，JS 未加载时也有内容。
-	LastFetchRel string
-}
-
-// FolderIDOrZero 把「未分组」的 nil 折成 0，供模板在 <select> 里直接比大小。
-//
-// html/template 的 eq 不接受 *int64 与 int64 混比，模板里也没有解引用语法；
-// 与其在模板里塞一堆 printf 比较，不如在这里给一个确定的值。
-func (v settingsFeedView) FolderIDOrZero() int64 {
-	if v.FolderID == nil {
-		return 0
-	}
-	return *v.FolderID
-}
-
-// folderView 是左栏「分组」一节的一行：组本身 + 挂在它下面的源。
-//
-// 源在渲染前就分好桶，模板里只负责把两段结构摆出来 —— 模板不具备
-// 「按 folder_id 过滤一个切片」的能力，硬要在模板里做会变成嵌套 range + if。
-type folderView struct {
-	Folder store.Folder
-	Feeds  []store.Feed
 }
 
 // pageData 是所有页面与片段共用的渲染数据。
@@ -92,18 +58,20 @@ type pageData struct {
 	// 拿的就是这份数据，所以它是「未读计数实时正确」的落点（PLAN §2 #9）。
 	Stats store.EntryCounts
 
+	// Feeds 是左栏「订阅源」一节的唯一数据源，顺序由 store 保证（按标题）。
+	//
+	// 分组删掉之后侧栏只剩一层：没有分组树要摆，也没有「未分组的源」这个
+	// 子集要单独取一次。这里刻意只留一份列表 —— 从前 Folders / UngroupedFeeds /
+	// Feeds 三份并存，模板里稍微写错一个就渲染出两份源列表。
 	Feeds []store.Feed
-	// Folders 是左栏分组树：每个组带着挂在它下面的源（顺序由 store 保证）。
-	// 它既给侧栏渲染用，也给「按分组过滤」时的页面标题用。
-	Folders []folderView
-	// UngroupedFeeds 是没归组的源，「订阅源」那一节只渲染它。
-	// Feeds（全量）保留给「有没有源」这类判断，两者不能互相替代。
-	UngroupedFeeds []store.Feed
-	Items          []itemView
+	Items []itemView
 
 	// SettingsFeeds 只给设置页用：Feeds 原样带着 ETag 等内部字段，
 	// 表格改走这份裁剪过的视图。
 	SettingsFeeds []settingsFeedView
+
+	// Keywords 是全局关键字过滤的当前值，只给设置页的文本框回显用。
+	Keywords []string
 
 	EmptyTitle string
 	EmptyText  string
@@ -123,51 +91,24 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 	if err != nil {
 		return pageData{}, err
 	}
-	// 分组与订阅源一起在这里加载：侧栏要同时渲染两者，分成两次超时
-	// 会让「源列表读到了、分组列表没读到」变成一种可能的半成品页面。
-	folders, err := s.store.ListFolders(ctx)
-	if err != nil {
-		return pageData{}, err
-	}
 	// 三个入口的计数单独查一次：它要求「每次实时」，不能复用可能被缓存的值。
 	stats, err := s.store.EntryCounts(ctx)
 	if err != nil {
 		return pageData{}, err
 	}
 
-	// 按 folder_id 把源分到各组下，没归组的进未分组。
-	//
-	// 桶内保持 ListFeeds 的原顺序（按标题），这里不再排一次：排序规则只该
-	// 在 store 里有一份，前端看到的左栏顺序和设置页表格顺序才对得上。
-	byFolder := make(map[int64][]store.Feed, len(folders))
-	ungrouped := make([]store.Feed, 0, len(feeds))
-	for _, f := range feeds {
-		if f.FolderID != nil && *f.FolderID > 0 {
-			byFolder[*f.FolderID] = append(byFolder[*f.FolderID], f)
-			continue
-		}
-		ungrouped = append(ungrouped, f)
-	}
-	folderViews := make([]folderView, len(folders))
-	for i, folder := range folders {
-		// 没有源的组这里拿到 nil，模板的 {{if .Feeds}} 正好跳过嵌套列表。
-		folderViews[i] = folderView{Folder: folder, Feeds: byFolder[folder.ID]}
-	}
-
 	data := pageData{
-		Title:          title,
-		View:           view,
-		Counts:         counts,
-		Stats:          stats,
-		DBPath:         s.cfg.DBPath(),
-		Version:        s.version,
-		Feeds:          feeds,
-		Folders:        folderViews,
-		UngroupedFeeds: ungrouped,
-		Filter:         filter,
+		Title:   title,
+		View:    view,
+		Counts:  counts,
+		Stats:   stats,
+		DBPath:  s.cfg.DBPath(),
+		Version: s.version,
+		Feeds:   feeds,
+		Filter:  filter,
 	}
 	// 空态文案在这里先算一次（view 由调用方给）。handleIndex 之后还会改 View
-	// （feed / folder），那里要再算一次，见 handleIndex 末尾。
+	// （feed），那里要再算一次，见 handleIndex 末尾。
 	data.applyEmptyCopy()
 	return data, nil
 }
@@ -183,12 +124,12 @@ func (d *pageData) applyEmptyCopy() {
 // emptyCopy 选空态文案：标题与副文案成对返回，不允许拼错。
 //
 // 为什么要按视图分：空列表有几种完全不同的成因 —— 库是空的、这个源还没抓到文章、
-// 这个分组里的源都没有文章、未读读完了、收藏还没开始。它们对应完全不同的下一步。
+// 未读读完了、收藏还没开始。它们对应完全不同的下一步。
 // 以前所有视图都写死「还没有订阅源 / 粘贴站点首页」，于是「清空全部」之后左栏
 // 明明有一排源，中间栏却说「还没有订阅源」，把用户引向一个已经做完的动作。
 //
 // view 的取值就是 baseData 写进 pageData.View 的那几个字面量（与 handleIndex /
-// handleStarred 的调用一致）：all / unread / feed / folder / starred。
+// handleStarred 的调用一致）：all / unread / feed / starred。
 // 其余值（设置页传的是 "settings"）落进默认分支即可 —— 那一页不渲染空态。
 //
 // hasFeeds 只影响默认分支：有源说明「没文章」是缺内容，无源说明还缺订阅。
@@ -206,8 +147,6 @@ func emptyCopy(view string, hasFeeds bool) (title, text string) {
 		return "没有未读文章", "全部读完了。新文章抓到后会出现在这里。"
 	case "feed":
 		return "这个订阅源还没有文章", "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。"
-	case "folder":
-		return "这个分组还没有文章", "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。"
 	}
 	if hasFeeds {
 		return "还没有文章", "点左栏顶部的刷新按钮抓一次，或换个视图看看。"
@@ -237,11 +176,10 @@ func (s *Server) loadStream(ctx context.Context, data pageData, f store.Filter) 
 func filterFromRequest(r *http.Request) filterView {
 	q := r.URL.Query()
 	f := filterView{
-		FeedID:   parseID(q.Get("feedId")),
-		FolderID: parseID(q.Get("folderId")),
-		Unread:   isTruthy(q.Get("unread")),
-		Starred:  isTruthy(q.Get("starred")),
-		Limit:    parseIntDefault(q.Get("limit"), store.DefaultEntryLimit),
+		FeedID:  parseID(q.Get("feedId")),
+		Unread:  isTruthy(q.Get("unread")),
+		Starred: isTruthy(q.Get("starred")),
+		Limit:   parseIntDefault(q.Get("limit"), store.DefaultEntryLimit),
 	}
 	if f.Limit <= 0 || f.Limit > store.MaxEntryLimit {
 		f.Limit = store.DefaultEntryLimit
@@ -252,12 +190,11 @@ func filterFromRequest(r *http.Request) filterView {
 // toStoreFilter 把视图层过滤条件转成查询条件。
 func (f filterView) toStoreFilter(cursor string) store.Filter {
 	return store.Filter{
-		FeedID:   f.FeedID,
-		FolderID: f.FolderID,
-		Unread:   f.Unread,
-		Starred:  f.Starred,
-		Cursor:   cursor,
-		Limit:    f.Limit,
+		FeedID:  f.FeedID,
+		Unread:  f.Unread,
+		Starred: f.Starred,
+		Cursor:  cursor,
+		Limit:   f.Limit,
 	}
 }
 
@@ -297,18 +234,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 左栏点分组时按 folderId 过滤，标题换成组名。
-	//
-	// 让 feedId 优先：一篇文章只属于一个源，源比组更精确；两者同时出现
-	// （比如在某个源里点「标为已读」后侧栏仍带着组 id）时按源渲染才不会
-	// 让列表和标题各说各话。
-	if filter.FolderID > 0 && filter.FeedID == 0 {
-		data.View = "folder"
-		data.Title = folderTitle(data.Folders, filter.FolderID)
-	}
-
 	// View 定稿之后再算空态文案。baseData 里算的那一次是按入参 view=all 算的，
-	// 上面两个分支可能把它改成 feed / folder，早算会拿到「还没有文章」这种笼统说法。
+	// 上面的分支可能把它改成 feed，早算会拿到「还没有文章」这种笼统说法。
 	data.applyEmptyCopy()
 
 	data, err = s.loadStream(r.Context(), data, filter.toStoreFilter(""))
@@ -318,20 +245,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "index", "layout", data)
-}
-
-// folderTitle 取分组名当页面标题。
-//
-// URL 里带着一个已经被删掉的组 id 是很常见的过期链接（删组之后浏览器
-// 还停在 /?folderId=7，或者从历史记录点进来），这种情况不能报错 ——
-// 列表本来就是空的，标题退化成通用文案「分组」即可。
-func folderTitle(folders []folderView, id int64) string {
-	for _, f := range folders {
-		if f.Folder.ID == id {
-			return f.Folder.Name
-		}
-	}
-	return "分组"
 }
 
 func (s *Server) handleStarred(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +277,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.SettingsFeeds = newSettingsFeedViews(data.Feeds)
+
+	// 关键字过滤首屏由模板直接渲染，不额外开一个 GET 接口。
+	//
+	// 读失败不拦页面：GetFilterKeywords 内部已经把「没有这条记录 / 值损坏」
+	// 归一成空列表，走到这里的 error 只会是数据库真的坏了。那种情况下让设置页
+	// 其他面板（清理、OPML、源表格）还能用，比整页 500 更有价值。
+	if keywords, kwErr := s.store.GetFilterKeywords(r.Context()); kwErr != nil {
+		s.log.Warn("读取关键字过滤设置失败，页面按空列表渲染", "err", kwErr)
+	} else {
+		data.Keywords = keywords
+	}
+
 	s.render(w, r, "settings", "settings", data)
 }
 
@@ -379,51 +304,17 @@ func newSettingsFeedViews(feeds []store.Feed) []settingsFeedView {
 			title = f.URL
 		}
 		views = append(views, settingsFeedView{
-			ID:           f.ID,
-			Title:        title,
-			URL:          f.URL,
-			IntervalMin:  f.IntervalMin,
-			MaxEntries:   f.MaxEntries,
-			UnreadCount:  f.UnreadCount,
-			EntryCount:   f.EntryCount,
-			ErrorCount:   f.ErrorCount,
-			LastError:    f.LastError,
-			FolderID:     f.FolderID,
-			LastFetchAt:  f.LastFetchAt,
-			LastFetchRel: lastFetchRelText(f.LastFetchAt),
+			ID:          f.ID,
+			Title:       title,
+			URL:         f.URL,
+			IntervalMin: f.IntervalMin,
+			MaxEntries:  f.MaxEntries,
+			EntryCount:  f.EntryCount,
+			ErrorCount:  f.ErrorCount,
+			LastError:   f.LastError,
 		})
 	}
 	return views
-}
-
-// lastFetchRelText 把上次抓取时间渲染成相对文案。
-//
-// 分档与 static/settings.js 的 relText 完全一致：那条用于刷新后的就地更新，
-// 这条用于首屏渲染（不依赖 JS）。改一处必须同时改另一处。
-//
-// 空串表示从未抓取过；解析失败（历史脏数据）显示破折号而不是「未知时间」。
-func lastFetchRelText(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return "从未"
-	}
-	t, err := store.ParseTime(raw)
-	if err != nil {
-		return "—"
-	}
-
-	// 进程时钟落后于入库时间时会算出负数，这里直接当「刚刚」，
-	// 不能让它渲染出「-1 分钟前」。
-	diff := time.Since(t)
-	switch {
-	case diff < time.Minute:
-		return "刚刚"
-	case diff < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(diff.Minutes()))
-	case diff < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(diff.Hours()))
-	default:
-		return fmt.Sprintf("%d 天前", int(diff.Hours()/24))
-	}
 }
 
 // handleHealth 供容器 HEALTHCHECK 与运维探活使用，不做任何鉴权。

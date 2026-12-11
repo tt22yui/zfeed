@@ -58,13 +58,6 @@ func TestEmptyStateCopy(t *testing.T) {
 			wantText: "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。",
 		},
 		{
-			name:     "folder",
-			view:     "folder",
-			hasFeeds: true,
-			wantT:    "这个分组还没有文章",
-			wantText: "点左栏顶部的刷新按钮抓一次，新文章会出现在这里。",
-		},
-		{
 			// 视图取值与「有没有源」无关：星标为空只是还没收藏，不该劝人去加源。
 			name:     "starred 无源也不改口",
 			view:     "starred",
@@ -136,17 +129,6 @@ func TestEmptyStateCopyRendered(t *testing.T) {
 		t.Fatalf("feed 视图应显示「这个订阅源还没有文章」：%s", feedHTML)
 	}
 
-	// 分组视图：先把源放进一个新建的组，再看组视图。
-	folder, err := st.CreateFolder(ctx, "技术")
-	if err != nil {
-		t.Fatalf("创建分组失败: %v", err)
-	}
-	mustAttachFeedToFolder(t, st, feed.ID, folder.ID)
-	folderHTML := httptestGet(t, srv, "/?folderId="+itoa(folder.ID)).Body.String()
-	if !strings.Contains(folderHTML, "这个分组还没有文章") {
-		t.Fatalf("folder 视图应显示「这个分组还没有文章」：%s", folderHTML)
-	}
-
 	// 未读视图：一篇都没有未读时（这里库里本来就没文章）说的是「没有未读文章」。
 	unreadHTML := httptestGet(t, srv, "/?view=unread").Body.String()
 	if !strings.Contains(unreadHTML, "没有未读文章") {
@@ -167,16 +149,10 @@ func TestEmptyStateCopyRendered(t *testing.T) {
 		wrong []string
 	}{
 		{
-			name:  "feed 视图不该带分组文案",
+			name:  "feed 视图不该带库级文案",
 			html:  feedHTML,
 			own:   "这个订阅源还没有文章",
-			wrong: []string{"这个分组还没有文章", "还没有订阅源", "没有未读文章"},
-		},
-		{
-			name:  "folder 视图不该带源文案",
-			html:  folderHTML,
-			own:   "这个分组还没有文章",
-			wrong: []string{"这个订阅源还没有文章", "还没有订阅源"},
+			wrong: []string{"还没有订阅源", "没有未读文章"},
 		},
 		{
 			name:  "星标视图不该带总库文案",

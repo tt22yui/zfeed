@@ -238,7 +238,7 @@ func TestSyncFeedTrimAfterInsert(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := createFeed(t, st, srv.URL+"/big.xml", "大源", 30, 60)
+	f := createFeed(t, st, srv.URL+"/big.xml", "大源", 30, 20)
 
 	inserted, err := r.SyncFeed(ctx, f)
 	if err != nil {
@@ -252,30 +252,30 @@ func TestSyncFeedTrimAfterInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("统计失败: %v", err)
 	}
-	if counts.Total != 60 {
-		t.Fatalf("上限 60 时该源应只剩 60 条，实际 %d 条", counts.Total)
+	if counts.Total != 20 {
+		t.Fatalf("上限 20 时该源应只剩 20 条，实际 %d 条", counts.Total)
 	}
 
-	// 剩下的必须是最新的 60 篇：源的 pubDate 递减，最新的是「文章 0」。
+	// 剩下的必须是最新的 20 篇：源的 pubDate 递减，最新的是「文章 0」。
 	entries, _, err := st.ListEntries(ctx, store.Filter{FeedID: f.ID, Limit: 100})
 	if err != nil {
 		t.Fatalf("列文章失败: %v", err)
 	}
-	if len(entries) != 60 {
-		t.Fatalf("列表应返回 60 条，实际 %d 条", len(entries))
+	if len(entries) != 20 {
+		t.Fatalf("列表应返回 20 条，实际 %d 条", len(entries))
 	}
 	if entries[0].Title != "文章 0" {
 		t.Fatalf("最新一篇应为「文章 0」，实际 %q", entries[0].Title)
 	}
-	if last := entries[len(entries)-1].Title; last != "文章 59" {
-		t.Fatalf("最旧一篇应为「文章 59」，实际 %q", last)
+	if last := entries[len(entries)-1].Title; last != "文章 19" {
+		t.Fatalf("最旧一篇应为「文章 19」，实际 %q", last)
 	}
 
 	// 再抓一次，源内容没变（文档里还是那 200 条）。
 	//
-	// 关键断言：inserted 必须是 0。上一轮被裁掉的 140 条仍然在源文档里，
+	// 关键断言：inserted 必须是 0。上一轮被裁掉的 180 条仍然在源文档里，
 	// 但入库前先按保留窗口边界过滤掉了（dropBeyondRetention），
-	// 所以不会「插了又删」，也不会把 140 这个假数字报给前端
+	// 所以不会「插了又删」，也不会把 180 这个假数字报给前端
 	// （app.js 会拿 inserted 弹「新增 N 篇」，一篇新的都没有就不能说新增）。
 	again, err := r.SyncFeed(ctx, reload(t, st, f.ID))
 	if err != nil {
@@ -288,10 +288,10 @@ func TestSyncFeedTrimAfterInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("统计失败: %v", err)
 	}
-	if counts.Total != 60 {
-		t.Fatalf("二次抓取后应仍是 60 条，实际 %d 条", counts.Total)
+	if counts.Total != 20 {
+		t.Fatalf("二次抓取后应仍是 20 条，实际 %d 条", counts.Total)
 	}
-	t.Logf("二次抓取：inserted=0，被过滤掉 %d 条窗口外旧文，表内仍 %d 行", 200-60, counts.Total)
+	t.Logf("二次抓取：inserted=0，被过滤掉 %d 条窗口外旧文，表内仍 %d 行", 200-20, counts.Total)
 }
 
 // TestSyncFeedNotModified 覆盖 304：不解析不入库，但错误计数归零、间隔照常推后。
@@ -441,17 +441,22 @@ func TestDropBeyondRetentionBoundaryAndTies(t *testing.T) {
 }
 
 // TestSyncFeedBackfillNotFiltered 是「窗口没满不误杀历史回填」的集成验证：
-// 库里只有 10 条、上限 500，来 200 条更旧的也必须全部入库。
+// 库里只有 10 条、上限 200，来 100 条更旧的也必须全部入库。
+//
+// fixture 刻意压在硬顶（200）以内：这条用例要验证的是「窗口没满 → 不过滤」，
+// 一旦总量超过 200，就会被裁旧顺手裁掉，失败信息会指向「硬顶生效了」，
+// 而真正要盯的「回填被误杀」反而被掩盖。
 func TestSyncFeedBackfillNotFiltered(t *testing.T) {
 	r, st := newTestRunner(t)
 	ctx := context.Background()
 
+	const fetched = 100
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeFeed(w, "回填源", 200)
+		writeFeed(w, "回填源", fetched)
 	}))
 	defer srv.Close()
 
-	f := createFeed(t, st, srv.URL+"/backfill.xml", "回填源", 30, 500)
+	f := createFeed(t, st, srv.URL+"/backfill.xml", "回填源", 30, 200)
 
 	// 预置 10 条比 fixture 更新的文章，让库里有数据但窗口远没满。
 	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -467,21 +472,21 @@ func TestSyncFeedBackfillNotFiltered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("抓取失败: %v", err)
 	}
-	if inserted != 200 {
-		t.Fatalf("窗口没满时历史回填不该被过滤，应新增 200 篇，实际 %d 篇", inserted)
+	if inserted != fetched {
+		t.Fatalf("窗口没满时历史回填不该被过滤，应新增 %d 篇，实际 %d 篇", fetched, inserted)
 	}
 
 	counts, err := st.LoadCounts(ctx)
 	if err != nil {
 		t.Fatalf("统计失败: %v", err)
 	}
-	if counts.Total != 210 {
-		t.Fatalf("应有 10 + 200 = 210 篇，实际 %d 篇", counts.Total)
+	if counts.Total != 10+fetched {
+		t.Fatalf("应有 10 + %d = %d 篇，实际 %d 篇", fetched, 10+fetched, counts.Total)
 	}
 }
 
 // TestSyncFeedRaiseMaxEntriesHeals 验证「调大上限自愈」：
-// 先按 60 条上限抓（旧文被过滤掉），再把上限改成 500 重抓，之前被丢的旧文会回来。
+// 先按 20 条上限抓（旧文被过滤掉），再把上限改成 200 重抓，之前被丢的旧文会回来。
 func TestSyncFeedRaiseMaxEntriesHeals(t *testing.T) {
 	r, st := newTestRunner(t)
 	ctx := context.Background()
@@ -491,7 +496,7 @@ func TestSyncFeedRaiseMaxEntriesHeals(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := createFeed(t, st, srv.URL+"/heal.xml", "自愈源", 30, 60)
+	f := createFeed(t, st, srv.URL+"/heal.xml", "自愈源", 30, 20)
 
 	if _, err := r.SyncFeed(ctx, f); err != nil {
 		t.Fatalf("首次抓取失败: %v", err)
@@ -500,12 +505,12 @@ func TestSyncFeedRaiseMaxEntriesHeals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("统计失败: %v", err)
 	}
-	if counts.Total != 60 {
-		t.Fatalf("上限 60 时应收敛到 60 条，实际 %d 条", counts.Total)
+	if counts.Total != 20 {
+		t.Fatalf("上限 20 时应收敛到 20 条，实际 %d 条", counts.Total)
 	}
 
-	// 用户把上限调到 500。
-	newMax := 500
+	// 用户把上限调到最高档 200。
+	newMax := 200
 	if _, err := st.UpdateFeed(ctx, f.ID, store.FeedUpdate{MaxEntries: &newMax}); err != nil {
 		t.Fatalf("调大上限失败: %v", err)
 	}
@@ -514,8 +519,8 @@ func TestSyncFeedRaiseMaxEntriesHeals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("二次抓取失败: %v", err)
 	}
-	if inserted != 140 {
-		t.Fatalf("上限调大后应把之前丢掉的 140 条补回来，实际新增 %d 篇", inserted)
+	if inserted != 180 {
+		t.Fatalf("上限调大后应把之前丢掉的 180 条补回来，实际新增 %d 篇", inserted)
 	}
 
 	counts, err = st.LoadCounts(ctx)

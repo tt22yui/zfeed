@@ -93,9 +93,8 @@ func (s *Server) handleReaderFragment(w http.ResponseWriter, r *http.Request) {
 // handleSidebarFragment 返回左栏片段，前端每 60s 轮询一次刷新未读数。
 //
 // view 不能只照抄查询参数：左栏的选中态是按 View **加** Filter 判的，而轮询
-// 只带得动少量参数。在 /?folderId=3 上如果这里给出 all，60 秒后分组的高亮就掉了。
-// 所以按与 handleIndex 相同的优先级把 view 归位（feed 比 folder 精确，
-// 与页面标题的取舍一致）。
+// 只带得动少量参数。在 /?feedId=3 上如果这里给出 all，60 秒后那个源的高亮就掉了。
+// 所以按与 handleIndex 相同的规则把 view 归位。
 func (s *Server) handleSidebarFragment(w http.ResponseWriter, r *http.Request) {
 	view := strings.TrimSpace(r.URL.Query().Get("view"))
 	filter := filterFromRequest(r)
@@ -106,8 +105,6 @@ func (s *Server) handleSidebarFragment(w http.ResponseWriter, r *http.Request) {
 	case view == "" || view == "all":
 		if filter.FeedID > 0 {
 			view = "feed"
-		} else if filter.FolderID > 0 {
-			view = "folder"
 		}
 	}
 
