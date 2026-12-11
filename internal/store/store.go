@@ -124,3 +124,40 @@ func (s *Store) IncrementalVacuum(ctx context.Context) error {
 	}
 	return nil
 }
+
+// WALCheckpoint 把 WAL 里已提交的页刷回主库并把日志截断到 0。
+//
+// 为什么需要它：incremental_vacuum 只回收主库里的空闲页，回收结果先落在 WAL 里，
+// 文件大小要等一次 checkpoint 才真的降下来。手动清理（PLAN §2 #15）是唯一一个
+// 「用户点按钮就为了腾空间」的操作，如果磁盘占用不动，他会以为清理没生效。
+//
+// 用 TRUNCATE 而不是 PASSIVE：只有前者会把 -wal 截到 0 字节。代价是它需要拿到
+// 独占锁 —— 有活跃读者（正在跑的分页查询、另一个写事务）时 SQLite 会回 busy，
+// 这时候日志不会被截断。所以调用方必须把它当 best-effort：失败只记日志，
+// 不要因为它把「已删掉 N 篇」这个已经落库的事实报成错误。
+//
+// PRAGMA wal_checkpoint 不返回错误码而是返回一行 (busy, log, checkpointed)，
+// 第一列非 0 表示有读者挡着、这次没做完 —— 那也当成成功（数据是安全的，
+// 只是这次没截断），下次清理或关闭数据库时还会再 checkpoint。
+func (s *Store) WALCheckpoint(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("wal_checkpoint: %w", err)
+	}
+	defer rows.Close()
+	// 必须把结果行读完再关：不读等于留着一条活跃语句占着连接，
+	// 后面 MaxOpenConns(1) 的其它查询会被它挡住。
+	for rows.Next() {
+		var busy, logPages, checkpointed int
+		if err := rows.Scan(&busy, &logPages, &checkpointed); err != nil {
+			return fmt.Errorf("wal_checkpoint: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("wal_checkpoint: %w", err)
+	}
+	return nil
+}

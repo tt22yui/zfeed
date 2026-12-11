@@ -1,0 +1,85 @@
+package store
+
+import (
+	"context"
+	"fmt"
+)
+
+// PurgeScope 是「手动清理文章」的作用范围。
+//
+// 用具名常量而不是裸字符串/布尔：这个接口删的是用户数据、且不可撤销，
+// 调用方拿错一个参数就会清空全部。类型化之后，拼错的常量在编译期就过不去。
+type PurgeScope int
+
+const (
+	// PurgeRead 清理已读且未加星标的文章（星标豁免，与裁旧同一条产品原则）。
+	PurgeRead PurgeScope = iota
+
+	// PurgeAll 清空全部文章，含星标与未读。
+	PurgeAll
+)
+
+// purgeBatchSize 是手动清理每批删除的行数。
+//
+// 比裁旧的 500 大一档：手动清理是用户主动发起、一次性动作，等待感比「锁占用」
+// 更值得优化；5000 行一批在单连接（MaxOpenConns=1）下仍是毫秒级事务，
+// 不会把一次写入卡住太久。看不到「每批」是因为分层删的全程都在同一个请求里。
+const purgeBatchSize = 5000
+
+// purgeBatchSQL 按范围生成一批删除语句。
+//
+// 与裁旧一致：SQLite 的 `DELETE ... LIMIT` 需要 SQLITE_ENABLE_UPDATE_DELETE_LIMIT
+// 编译开关（modernc.org/sqlite 默认不开），所以用 `DELETE ... WHERE id IN (子查询 LIMIT n)`。
+//
+// 为什么不用单条 `DELETE FROM entries WHERE ...` 删到底：一次删几十万行会长时间
+// 占住那唯一一条写连接，抓取 worker 的入库事务只能排队等，表现是「点了清理，
+// 刷新停摆十几秒」。分批 + 每批尽快提交才是可控的。
+var purgeBatchSQL = map[PurgeScope]string{
+	PurgeRead: fmt.Sprintf(`
+		DELETE FROM entries WHERE id IN (
+			SELECT id FROM entries
+			WHERE is_read = 1 AND is_starred = 0
+			LIMIT %d
+		)`, purgeBatchSize),
+	PurgeAll: fmt.Sprintf(`
+		DELETE FROM entries WHERE id IN (
+			SELECT id FROM entries LIMIT %d
+		)`, purgeBatchSize),
+}
+
+// PurgeEntries 按范围物理删除文章，返回真实删除的行数。
+//
+// 只动 entries 一张表：订阅源与分组不受影响（feeds/folders 一行不删），
+// 这也是设置页文案「订阅源与分组不受影响」的实现依据。
+//
+// 外层循环直到某一批删不满（说明已清空）才退出：返回的 deleted 是各批之和，
+// 前端拿它弹「已清理 N 篇」，所以必须是真值，不能用「匹配行数」估。
+func (s *Store) PurgeEntries(ctx context.Context, scope PurgeScope) (int64, error) {
+	query, ok := purgeBatchSQL[scope]
+	if !ok {
+		return 0, fmt.Errorf("未知的清理范围: %d", int(scope))
+	}
+
+	var removed int64
+	for {
+		// 每批检查一次 ctx：用户关了页面 / 反代断了，不该继续删下去。
+		if err := ctx.Err(); err != nil {
+			return removed, fmt.Errorf("手动清理被中断: %w", err)
+		}
+
+		res, err := s.db.ExecContext(ctx, query)
+		if err != nil {
+			return removed, fmt.Errorf("清理文章: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return removed, fmt.Errorf("读取清理结果: %w", err)
+		}
+		removed += n
+
+		// 删不满一批 = 该范围已经空了，省掉最后一次空跑。
+		if n < purgeBatchSize {
+			return removed, nil
+		}
+	}
+}
