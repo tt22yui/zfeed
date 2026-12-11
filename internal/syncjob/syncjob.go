@@ -31,7 +31,7 @@ const (
 	// DefaultWorkers 是全局并发抓取上限（PLAN §5「全局 worker 池（默认 4）」）。
 	DefaultWorkers = 4
 
-	// DefaultTick 是调度扫描周期。一分钟一次足够：源的刷新间隔最小是 5 分钟，
+	// DefaultTick 是调度扫描周期。一分钟一次足够：源的刷新间隔最小是 10 分钟，
 	// 再密也只是空转。
 	DefaultTick = 60 * time.Second
 
@@ -57,7 +57,7 @@ const (
 	// deferDelay 是同域繁忙时把该源重排的延迟。
 	//
 	// 一分钟足够让占着信号量的那次抓取结束（单次抓取上限 30s），又远小于最短的
-	// 刷新间隔（5 分钟），不会造成实质性的重复抓取。
+	// 刷新间隔（10 分钟），不会造成实质性的重复抓取。
 	deferDelay = time.Minute
 
 	// dueLimit 是单轮调度最多取的源数，与队列容量一致。
@@ -81,6 +81,12 @@ const (
 //
 // 取值与 error_count 对应：第 1 次失败等 5m，第 2 次 10m，第 3 次 30m，
 // 第 4 次及以后 2h。
+//
+// 但真正生效的是 max(间隔, backoff)，而间隔已经档位化（最小 10 分钟），
+// 所以首档 5m 与次档 10m 都被间隔完全遮住：errCount=1 与 2 实际都落在 10m，
+// 能看出差别的只剩 30m 与 2h 两档（实测见 TestNextFailureTable 的 10/10/30/120）。
+// 表本身刻意不改：动首档会连带改掉 errCount=2 的行为（10m→30m），
+// 那是为一个已不可达的路径新增状态，收益为零。
 var backoff = []time.Duration{
 	5 * time.Minute,
 	10 * time.Minute,
@@ -691,7 +697,7 @@ func nextSuccess(now time.Time, intervalMin int) time.Time {
 
 // nextFailure 是失败后的下次抓取时间：now + max(间隔, 退避值)。
 //
-// 取大而不是直接覆盖成退避值：如果用户把某个源设成 2 小时一次，
+// 取大而不是直接覆盖成退避值：如果用户把某个源设成最高档 60 分钟一次，
 // 那么失败 1 次（退避 5 分钟）也不该把它提前到 5 分钟后就重试——
 // 那是用户明确不想看到的频率。
 func nextFailure(now time.Time, intervalMin, errCount int) time.Time {
