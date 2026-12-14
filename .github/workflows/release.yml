@@ -160,6 +160,10 @@ jobs:
             org.opencontainers.image.version=${{ steps.vars.outputs.version }}
 
       # 一份源码编两个架构，产物是 manifest list，直接进 registry。
+      # provenance/sbom 必须关：新版 BuildKit 默认附一张 attestation manifest，
+      # 它的 config 是 application/vnd.oci.empty.v1+json，ACR 会拒收并报
+      # "denied: unknown manifest class ..."，整个 push 失败。GHCR 认这个类型，
+      # 但为了两个仓库用同一次构建，统一关掉（只是少一张来源证明，不影响镜像）。
       - name: 构建并推送多平台镜像
         uses: docker/build-push-action@v6
         with:
@@ -168,6 +172,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
           build-args: |
             VERSION=${{ steps.vars.outputs.version }}
           cache-from: type=gha
