@@ -24,7 +24,7 @@
 
 services:
   zfeed:
-    image: registry.cn-shanghai.aliyuncs.com/nologin/zfeed:latest
+    image: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfeed:latest
     container_name: zfeed
     restart: unless-stopped
     ports:

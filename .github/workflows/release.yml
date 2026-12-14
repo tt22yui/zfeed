@@ -40,9 +40,10 @@ env:
   # 不直接用 github.repository（fork 出来的仓库 owner 可能带大写）。
   #
   # ACR：华东2（上海），命名空间 nologin，仓库 zfeed。
-  # ACR 地址不需要转小写（这里已经全小写），写死即可。
-  ACR_REGISTRY: registry.cn-shanghai.aliyuncs.com
-  ACR_IMAGE: registry.cn-shanghai.aliyuncs.com/nologin/zfeed
+  # 新个人实例（2024-09 之后创建）只有专属域名，旧版 registry.cn-*.aliyuncs.com
+  # 已不能用（登录会 403），所以必须用控制台「公网地址」里的 crpi- 域名。
+  ACR_REGISTRY: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com
+  ACR_IMAGE: crpi-9sbtevs7seg2xgt4.cn-shanghai.personal.cr.aliyuncs.com/nologin/zfeed
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
