@@ -6,7 +6,7 @@
 // 3. 滚到底 → 拉 /partials/entries 追加下一页
 // 4. 左栏未读数每 60s 轮询刷新
 // 5. 窄屏导航抽屉与轻提示
-// 6. 阅读区工具条：已读 / 星标 / 全文抓取（PATCH、POST /api/entries/…）
+// 6. 阅读区工具条：已读 / 星标 / 全文抓取 / 图片开关（PATCH、POST /api/entries/…）
 // 7. 打开「只给了摘要」的文章时自动抓一次全文（可用 localStorage 关掉）
 // 8. 左栏 favicon 加载失败时回落到首字母块
 // 9. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 10 条）
@@ -218,6 +218,80 @@
     if (label) label.textContent = text;
   }
 
+  /* ---------- 阅读区工具条：图片开关 ---------- */
+
+  // 默认行为跟随设置页的「无图模式」。键与 theme.js 的 IMAGES_KEY、
+  // settings.js 的 NO_IMAGES_KEY 是同一把（zfeed.noImages，值 "on" 表示无图）。
+  //
+  // 这里只读、从不写：工具条那颗按钮改的是「当前这一篇」的临时覆盖，
+  // 不写 localStorage 也不写库。改默认行为请去设置页 —— 两处都能写同一把键的话，
+  // 用户会分不清「我关的是这篇还是全部」。
+  var NO_IMAGES_KEY = "zfeed.noImages";
+
+  // 读不到存储（隐私模式 / 被禁用）按 false，即「显示图片」：
+  // 宁可多显示，也不要凭空把正文里的图片藏掉。
+  function imagesHiddenByDefault() {
+    try {
+      return window.localStorage.getItem(NO_IMAGES_KEY) === "on";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 当前这一篇的图片到底显不显示：文章上的覆盖 class 优先，没覆盖就看默认值。
+  // 与 app.css 里那两条规则同构，改任何一边都要对齐另一边。
+  function articleImagesVisible(article) {
+    if (!article) return true;
+    if (article.classList.contains("images-force-show")) return true;
+    if (article.classList.contains("images-force-hide")) return false;
+    return !imagesHiddenByDefault();
+  }
+
+  // 把「图片当前可见」翻译成按钮的文案 / title / 两个图标的显隐。
+  //
+  // 两个 SVG 都常驻 DOM，这里只切 style.display：SVG 上的 hidden 属性在部分浏览器
+  // 不生效（它没有 HTML 元素那套呈现规则），display 没有这个问题。
+  // 用 style 属性是 CSP 下唯一可行的做法，与右键菜单定位同一条理由：
+  // style-src 'self' 只拦 <style> 与 style="" 的属性解析，CSSOM 直接赋值不受影响。
+  //
+  // 刻意**不设 aria-pressed**：这颗按钮的文案是动作（关闭图片 / 加载图片），
+  // 不是状态，读屏会把它念成「关闭图片，已按下」，让人以为再按一次是取消按下。
+  // 状态由图标与文案本身表达；aria-pressed 只留给文案是状态的那两颗（已读 / 星标）。
+  function syncImagesButton(article) {
+    var btn = article.querySelector('[data-action="toggle-images"]');
+    if (!btn) return;
+
+    var visible = articleImagesVisible(article);
+    setLabel(btn, visible ? "关闭图片" : "加载图片");
+    btn.setAttribute("title", visible ? "仅为当前文章关闭图片" : "仅为当前文章加载图片");
+
+    var showIcon = btn.querySelector(".tool-img-show");
+    var hideIcon = btn.querySelector(".tool-img-hide");
+    if (showIcon) showIcon.style.display = visible ? "" : "none";
+    if (hideIcon) hideIcon.style.display = visible ? "none" : "";
+  }
+
+  // 点一下图片开关：只影响当前这一篇。
+  //
+  // 覆盖 class 只在「目标状态与默认值不同」时才加，相同时两个 class 都摘掉 ——
+  // 这样再点一次等于「恢复跟随设置」，而不是在文章上留一个与设置同向的死覆盖
+  // （那样用户之后去设置页改无图模式，这一篇会莫名其妙不跟着走）。
+  //
+  // 不做任何持久化：openEntry 会整块替换阅读区的 DOM，覆盖随旧节点一起消失。
+  // button 参数只用于确认它确实属于当前文章（工具条与正文是一起换的，
+  // 万一将来多一条更快的异步路径换了工具条，也不该改到别的文章上）。
+  function toggleArticleImages(button) {
+    var article = articleEl();
+    if (!button || !article || !article.contains(button)) return;
+
+    var target = !articleImagesVisible(article);
+    article.classList.remove("images-force-show", "images-force-hide");
+    if (target !== !imagesHiddenByDefault()) {
+      article.classList.add(target ? "images-force-show" : "images-force-hide");
+    }
+    syncArticleTools();
+  }
+
   // 把「当前文章元素上的 class」翻译成按钮的 is-on / aria-pressed / 文案。
   // 服务端首屏已经渲染对了，这里只在状态变化后重新对齐一次。
   function syncArticleTools() {
@@ -241,6 +315,10 @@
       starBtn.setAttribute("aria-pressed", isStarred ? "true" : "false");
       starBtn.setAttribute("title", isStarred ? "取消星标" : "加星标");
     }
+
+    // 图片按钮的显隐由「默认值 + 覆盖 class」共同决定，与上面两个只读文章状态的
+    // 按钮不同，所以抽成单独一个函数，免得这里塞进第三段几乎一样的赋值。
+    syncImagesButton(article);
   }
 
   // 列表项：未读状态是 li.is-unread（见 partials/entries.html）。
@@ -698,6 +776,10 @@
         break;
       case "fetch-content":
         fetchContent(trigger);
+        break;
+      // 图片开关：只改当前这一篇（默认行为来自设置页的无图模式）。
+      case "toggle-images":
+        toggleArticleImages(trigger);
         break;
       // 右键菜单里的「全部标为已读」—— 这是「按源全部已读」现在唯一的入口。
       // 菜单节点不在 #sidebar 里、不会被 refreshSidebar 整块换掉，

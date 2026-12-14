@@ -9,14 +9,19 @@ import (
 //
 // 用具名常量而不是裸字符串/布尔：这个接口删的是用户数据、且不可撤销，
 // 调用方拿错一个参数就会清空全部。类型化之后，拼错的常量在编译期就过不去。
+//
+// 现在只有一种范围（除星标外的全部文章）。原来还有「清理已读」与「清空全部」
+// 两个 scope，2026-12-14 起设置页把两颗按钮合并成一颗「清空」，两个旧 scope
+// 随之删掉：留着生产代码里用不到的常量，只会让「点错了会怎样」多出一条
+// 永远走不到的分支要理解。
 type PurgeScope int
 
 const (
-	// PurgeRead 清理已读且未加星标的文章（星标豁免，与裁旧同一条产品原则）。
-	PurgeRead PurgeScope = iota
-
-	// PurgeAll 清空全部文章，含星标与未读。
-	PurgeAll
+	// PurgeUnstarred 删除除星标外的全部文章（已读与未读都删）。
+	//
+	// 星标豁免与裁旧同一条产品原则（PLAN §5.6）：收藏是用户唯一的显式表态，
+	// 不该被任何「批量清」的动作误删。
+	PurgeUnstarred PurgeScope = iota
 )
 
 // purgeBatchSize 是手动清理每批删除的行数。
@@ -34,26 +39,27 @@ const purgeBatchSize = 5000
 // 为什么不用单条 `DELETE FROM entries WHERE ...` 删到底：一次删几十万行会长时间
 // 占住那唯一一条写连接，抓取 worker 的入库事务只能排队等，表现是「点了清理，
 // 刷新停摆十几秒」。分批 + 每批尽快提交才是可控的。
+//
+// 保留成 map（虽然现在只有一个 key）：查询前那次 `ok` 判断是唯一的运行时护栏，
+// 挡住「把别的整数强转成 PurgeScope」这种情况 —— 那种值会命中零值 0，
+// 而 0 恰好就是合法范围，写成 if/else 就再也拦不住了。
 var purgeBatchSQL = map[PurgeScope]string{
-	PurgeRead: fmt.Sprintf(`
+	PurgeUnstarred: fmt.Sprintf(`
 		DELETE FROM entries WHERE id IN (
 			SELECT id FROM entries
-			WHERE is_read = 1 AND is_starred = 0
+			WHERE is_starred = 0
 			LIMIT %d
-		)`, purgeBatchSize),
-	PurgeAll: fmt.Sprintf(`
-		DELETE FROM entries WHERE id IN (
-			SELECT id FROM entries LIMIT %d
 		)`, purgeBatchSize),
 }
 
 // PurgeEntries 按范围物理删除文章，返回真实删除的行数。
 //
 // 只动 entries 一张表：订阅源一行不删（feeds 保持原样），这也是设置页文案
-// 「订阅源不受影响」的实现依据。
+// 「订阅源不受影响」的实现依据。文章里的全文缓存在 entries.content 上，
+// 跟着行一起删掉，不需要额外清理。
 //
 // 外层循环直到某一批删不满（说明已清空）才退出：返回的 deleted 是各批之和，
-// 前端拿它弹「已清理 N 篇」，所以必须是真值，不能用「匹配行数」估。
+// 前端拿它弹「已清空 N 篇」，所以必须是真值，不能用「匹配行数」估。
 func (s *Store) PurgeEntries(ctx context.Context, scope PurgeScope) (int64, error) {
 	query, ok := purgeBatchSQL[scope]
 	if !ok {

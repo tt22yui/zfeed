@@ -23,9 +23,10 @@ func decodePurge(t *testing.T, raw string) int64 {
 	return got.Deleted
 }
 
-// seedPurgeEntries 造一个源 + 四篇文章，并摆好三种状态：
-// ids[0] 已读未星标（会被 mode=read 删）、ids[1] 已读且星标（保留）、
-// ids[2] 未读未星标（保留）、ids[3] 未读且星标（保留）。
+// seedPurgeEntries 造一个源 + 四篇文章，并摆好四种状态：
+// ids[0] 已读未星标（会被清空删除）、ids[1] 已读且星标（保留）、
+// ids[2] 未读未星标（会被清空删除，这是与旧「清理已读」的关键差别）、
+// ids[3] 未读且星标（保留）。
 func seedPurgeEntries(t *testing.T, st *store.Store) []int64 {
 	t.Helper()
 
@@ -50,51 +51,43 @@ func seedPurgeEntries(t *testing.T, st *store.Store) []int64 {
 	return ids
 }
 
-// TestPurgeEntriesModeRead 覆盖 mode=read：只删已读且未星标的文章。
-func TestPurgeEntriesModeRead(t *testing.T) {
+// TestPurgeEntriesModeUnstarred 覆盖 mode=unstarred：删所有未星标的，
+// 已读与未读一视同仁，星标两篇（含已读那篇）留下来。
+func TestPurgeEntriesModeUnstarred(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	ids := seedPurgeEntries(t, st)
 
-	rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", `{"mode":"read"}`)
+	rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", `{"mode":"unstarred"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("purge 应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
-	if got := decodePurge(t, rec.Body.String()); got != 1 {
-		t.Fatalf("deleted 应为 1，实际 %d", got)
+	if got := decodePurge(t, rec.Body.String()); got != 2 {
+		t.Fatalf("deleted 应为 2，实际 %d", got)
 	}
 
-	if _, err := st.GetEntry(context.Background(), ids[0]); !errors.Is(err, store.ErrEntryNotFound) {
-		t.Fatalf("已读且未星标的文章应被删除，实际 err=%v", err)
-	}
-	for _, id := range []int64{ids[1], ids[2], ids[3]} {
-		if _, err := st.GetEntry(context.Background(), id); err != nil {
-			t.Fatalf("文章 %d 应保留: %v", id, err)
+	for _, id := range []int64{ids[0], ids[2]} {
+		if _, err := st.GetEntry(context.Background(), id); !errors.Is(err, store.ErrEntryNotFound) {
+			t.Fatalf("未星标文章 %d 应被删除，实际 err=%v", id, err)
 		}
 	}
-}
-
-// TestPurgeEntriesModeAll 覆盖 mode=all：全删，含星标与未读。
-func TestPurgeEntriesModeAll(t *testing.T) {
-	srv, st := newSettingsTestServer(t)
-	seedPurgeEntries(t, st)
-
-	rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", `{"mode":"all"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("purge 应 200，实际 %d：%s", rec.Code, rec.Body.String())
-	}
-	if got := decodePurge(t, rec.Body.String()); got != 4 {
-		t.Fatalf("deleted 应为 4，实际 %d", got)
+	for _, id := range []int64{ids[1], ids[3]} {
+		if _, err := st.GetEntry(context.Background(), id); err != nil {
+			t.Fatalf("星标文章 %d 应保留: %v", id, err)
+		}
 	}
 
 	counts, err := st.EntryCounts(context.Background())
 	if err != nil {
 		t.Fatalf("读取计数失败: %v", err)
 	}
-	if counts.All != 0 {
-		t.Fatalf("清空后文章应为 0，实际 %d", counts.All)
+	if counts.All != 2 || counts.Starred != 2 {
+		t.Fatalf("清空后应剩 2 篇且都是星标，实际 all=%d starred=%d", counts.All, counts.Starred)
+	}
+	if counts.PurgeUnstarred != 0 {
+		t.Fatalf("清空后 PurgeUnstarred 应为 0，实际 %d", counts.PurgeUnstarred)
 	}
 
-	// 订阅源不受影响（设置页文案承诺「订阅源不受影响」；分组已删，文案随之收窄）。
+	// 订阅源不受影响（设置页文案承诺「订阅源不受影响」）。
 	feeds, err := st.ListFeeds(context.Background())
 	if err != nil {
 		t.Fatalf("读取订阅源失败: %v", err)
@@ -106,11 +99,22 @@ func TestPurgeEntriesModeAll(t *testing.T) {
 
 // TestPurgeEntriesInvalidMode 非法 mode 必须 400 invalid_mode，且一行都不许删：
 // 这个接口不可撤销，参数读错时必须拒绝执行，不能替用户猜一个更狠的默认值。
+//
+// `"read"` / `"all"` 是本次合并前的两个 mode，现在同样算非法 —— 它们各自的语义
+// （只删已读 / 连星标一起删）已经不在产品里了，放行任何一个都会删掉不该删的东西。
 func TestPurgeEntriesInvalidMode(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	seedPurgeEntries(t, st)
 
-	for _, body := range []string{`{}`, `{"mode":""}`, `{"mode":"everything"}`, `{"mode":"READ"}`} {
+	bodies := []string{
+		`{}`,
+		`{"mode":""}`,
+		`{"mode":"everything"}`,
+		`{"mode":"UNSTARRED"}`,
+		`{"mode":"read"}`,
+		`{"mode":"all"}`,
+	}
+	for _, body := range bodies {
 		rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body=%s 应 400，实际 %d：%s", body, rec.Code, rec.Body.String())
@@ -133,17 +137,15 @@ func TestPurgeEntriesInvalidMode(t *testing.T) {
 	}
 }
 
-// TestPurgeEntriesEmpty 空库返回 deleted=0（前端据此只提示「没有可清理的文章」）。
+// TestPurgeEntriesEmpty 空库返回 deleted=0（前端据此只提示「没有可清空的文章」）。
 func TestPurgeEntriesEmpty(t *testing.T) {
 	srv, _ := newSettingsTestServer(t)
 
-	for _, body := range []string{`{"mode":"read"}`, `{"mode":"all"}`} {
-		rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", body)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("空库 purge(%s) 应 200，实际 %d：%s", body, rec.Code, rec.Body.String())
-		}
-		if got := decodePurge(t, rec.Body.String()); got != 0 {
-			t.Fatalf("空库 purge(%s) 的 deleted 应为 0，实际 %d", body, got)
-		}
+	rec := doWrite(t, srv, http.MethodPost, "/api/entries/purge", `{"mode":"unstarred"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空库 purge 应 200，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	if got := decodePurge(t, rec.Body.String()); got != 0 {
+		t.Fatalf("空库 purge 的 deleted 应为 0，实际 %d", got)
 	}
 }

@@ -86,7 +86,7 @@
 | 12 | OPML | 标准 OPML 2.0 导入 / 导出（已实现：`GET` / `POST /api/opml`，设置页「订阅导入 / 导出」面板）；分组已删，导入时嵌套的 outline 拍平成普通源 |
 | 13 | 响应式 | ≥900px 三栏；<900px 两屏；触屏可点区域 ≥44px |
 | 14 | 部署 | 单镜像、单容器、单数据卷；`docker run` 一行可跑；`/healthz` 返回 200；amd64 + arm64 |
-| 15 | **手动清理** | 设置页两个入口：清理已读（保留星标）/ 清空全部（含星标）；都先过二次确认且不可撤销；订阅源不受影响；删完回收数据库空间（`incremental_vacuum`） |
+| 15 | **手动清理** | 设置页「存储」面板只有一颗「清空」：删除**除星标外**的全部文章（已读与未读一起删），文章内的全文缓存一并删除，订阅源与 favicon 不动；按钮文案带篇数、先过二次确认且不可撤销；删完回收数据库空间（`incremental_vacuum` + WAL checkpoint） |
 | 16 | **关键字过滤** | 设置页维护一份全局关键字列表；**标题或正文命中任一条，该文章在入库前就被丢弃**；已入库的旧文章不回溯删除（改规则不会让文章突然消失，要清历史内容用手动清理） |
 
 > 与 Gist 的差异：#11 与 #16 是 Gist 没有的。其余全是减法 —— 砍掉 AI、登录、搜索、PWA、分组。
@@ -387,10 +387,12 @@ WHERE feed_id = ?1 AND is_starred = 0
 - `POST /api/entries/:id/fetch-content` — 按需全文抓取，返回 `{content, cached}`（JSON，
   与「写接口收发 JSON」一致）；失败 502 `fetch_content_failed` 且不改 `content`；
   原文不是 http(s) → 400 `entry_url_invalid`
-- `POST /api/entries/purge` — 手动清理，body `{"mode":"read"|"all"}`；其他值 → 400 `invalid_mode`；
-  `read` 删「已读且未星标」（星标豁免，与裁旧同一条原则），`all` 清空全部（含星标）；
+- `POST /api/entries/purge` — 手动清空，body `{"mode":"unstarred"}`；其他值（含合并前的
+  `read` / `all`）一律 400 `invalid_mode`；删**除星标外**的全部文章（已读与未读都删），
+  **星标豁免**（与裁旧同一条原则，收藏是用户唯一的显式表态）；
   返回 `{"deleted":N}`（真实删除行数，分批 5000 直到删空）；成功后顺带
-  `PRAGMA incremental_vacuum` 回收空间（失败只记 Warn，不影响响应）；订阅源不受影响
+  `PRAGMA incremental_vacuum` 回收空间并 `wal_checkpoint(TRUNCATE)`（失败只记 Warn，
+  不影响响应）；订阅源与 favicon 不受影响
 
 **设置**
 - `POST /api/settings/keywords` — 保存全局关键字列表，body `{"keywords":[...]}`，
@@ -526,3 +528,4 @@ WHERE feed_id = ?1 AND is_starred = 0
 | 2026-12-11 | 自动发现的 `a[href]` 候选改为**先绝对化再判形状**（`feedAnchors` 收 `base`），并跳过路径含 `/comments/` 的锚点 | QA 回归：站点 `/blog/` 页面里 `<a href="feed">` 指向 `/blog/feed` 是合法 feed，却因为拿裸 href 判形状被丢掉，直接报「没找到订阅链接」；WordPress 首页常挂一堆 `…/comments/feed`，会把 6 个候选名额占满，最后把评论 feed 当成站点 feed 入库 |
 | 2026-12-11 | 已读机制改为**打开即已读**（删掉「滚到底 70% + 停留 2s」整套逻辑与开关，当前列表项保留到下次刷新）；§2 #7 补**无图模式**（浏览器偏好，CSS 隐藏 + 图片懒加载，视口外的图不下载）；新增 §2 #15 **手动清理**与 `POST /api/entries/purge`；§3 左栏补**订阅源右键 → 全部已读**、中间栏补**列表右键 → 刷新**；设置页与添加订阅弹层的输入框统一加自动填充守卫（readonly + 非语义 name） | 滚动自动已读要求「停在底部」，与「打开扫一眼就走」的真实读法对不上，还留着一个定时器状态机；无图模式给流量/资费敏感场景一个开关；清理已读是缓存上限之外唯一能把库收小的手段 |
 | 2026-12-11 | **本轮六件事**：① **分组整块删除**（`folders` 表、`feeds.folder_id`、5 个接口、侧栏分组树、mark-read 的 `folderId` 参数与 `ambiguous_scope` 全删，迁移 v2）；② **访问令牌整块删除**（`ZFEED_ACCESS_TOKEN`、tokenGate 中间件、cookie、`?token=`）；③ **上限收成四档** `20/50/100/200`（默认 50，硬顶 200，迁移时按 35/75/150 吸附）；④ **新增全局关键字过滤**（§2 #16、§5.7、`POST /api/settings/keywords`）；⑤ 设置页按钮统一为「实心主 + 幽灵次」两级；⑥ 新增品牌图标（双竹叶，`favicon.svg` + 侧栏内联 SVG） | **只做轻量化，减少负担**：分组带来的表/外键/接口/侧栏树/模板分支，与它实际提供的组织能力不成比例（一个人几十个源，平铺一眼看得完）；访问令牌是默认关闭的开关，却要维护一个中间件分支和一条「我为什么打不开」的困惑；上限的自由输入框只会让人反复试「填多少」；关键字过滤补上了「不想看某类内容」这个真实需求，且是纯本地字符串匹配（不属于 §1 排除的 AI） |
+| 2026-12-14 | **本轮两处改动**：① 阅读区工具条新增**图片开关**（位于「抓取全文」之后、「原文」之前）：默认行为跟随设置页的「无图模式」(`localStorage.zfeed.noImages`)，点一下只改当前这一篇 —— 临时覆盖，不写 localStorage、不写库，换文章即复位；落地是 `.article.images-force-show / .images-force-hide` + `app.css` 两条带 `!important` 的覆盖规则，只作用于正文图片、不影响列表缩略图。② 设置页**手动清理合并成一颗「清空」**：删除**除星标外**的全部文章（含已读与未读）与 `entries.content` 全文缓存，订阅源与 favicon 不动；`PurgeScope` 收成单一的 `PurgeUnstarred`（`is_starred = 0`），`POST /api/entries/purge` 的 mode 只接受 `unstarred`，旧的「清理已读 / 清空全部」两个入口与 `PurgeRead` / `PurgeAll` 两个 scope 全删 | 无图模式是全局的浏览器偏好，但「这一篇我想看图」是很常见的临时诉求，为一篇去设置页来回切换不划算；清理的两个入口里，「清空全部」会连星标一起删（不可恢复的误操作面），而「清理已读」在小库上几乎删不掉东西 —— 保留星标、其余全清，是唯一既安全又真能把库收小的口径 |

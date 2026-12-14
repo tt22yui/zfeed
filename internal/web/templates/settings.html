@@ -181,11 +181,11 @@
     <p class="pref-hint">选「跟随系统」时，系统切换深浅色会实时跟着变；选浅色或深色则固定不变。选择只存在这台浏览器，不写数据库。</p>
   </section>
 
-  {{/* 存储：只读的数字明细 + 两个「手动清理」按钮。
-       数字来自服务端聚合（.Stats 每次都实时查库），data-* 上的两个数量是给
-       二次确认文案用的「将删除 N 篇」——它们与后端 PurgeEntries 的删除口径
-       完全一致（清理已读会保留星标），所以确认框承诺的数量不会跟真删的对不上。
-       两个操作都不可撤销，所以各配一个原生 dialog 二次确认，不做 window.confirm。 */}}
+  {{/* 存储：只读的数字明细 + 一颗「清空」。
+       数字来自服务端聚合（.Stats / .Counts 每次都实时查库），data-* 上的两个数量是给
+       按钮文案与二次确认用的「将删除 N 篇 / M 篇保留」——它们与后端 PurgeEntries 的
+       删除口径完全一致（`is_starred = 0`），所以确认框承诺的数量不会跟真删的对不上。
+       清空不可撤销，所以配一个原生 dialog 二次确认，不做 window.confirm。 */}}
   <section class="panel" id="storage">
     <h2 class="panel-title">存储</h2>
     <dl class="kv">
@@ -195,16 +195,19 @@
     </dl>
 
     <div class="purge-row">
-      {{/* 「清理已读」是常规维护，用描边强调；「清空全部」是整库清空，
-           用实心危险色压住它 —— 两颗按钮的重量差别本身就在提示后果不同。 */}}
-      <button class="btn btn-outline" type="button" data-action="purge-read"
-              data-purge-count="{{.Stats.PurgeRead}}">清理已读</button>
-      <button class="btn btn-danger" type="button" data-action="purge-all"
-              data-purge-count="{{.Stats.All}}">清空全部</button>
+      {{/* 只有一颗「清空」：删除星标外的全部文章（含已读与未读）。
+           用实心危险色压住它 —— 一次能删掉整库的文章，重量必须与「改标题」
+           那一类日常操作拉开；数量直接写进按钮文案，比任何形容词都更能让人停一下。
+           PurgeUnstarred 为 0 时禁用：没有可删的东西，点开一个只报 0 的确认框
+           只是一种噪音。 */}}
+      <button class="btn btn-danger" type="button" data-action="purge-unstarred"
+              data-purge-count="{{.Stats.PurgeUnstarred}}"
+              data-starred-count="{{.Counts.Starred}}"
+              {{if eq .Stats.PurgeUnstarred 0}}disabled{{end}}>清空 {{.Stats.PurgeUnstarred}} 篇</button>
     </div>
     <p class="pref-hint">
-      清理已读保留星标；清空全部含星标；订阅源不受影响；不可撤销。
-      删完会顺带回收数据库文件里已释放的空间。
+      删除除星标外的全部文章（含已读与未读）与全文缓存；订阅源不受影响；不可撤销。
+      删完会回收数据库文件里已释放的空间。
     </p>
   </section>
 
@@ -260,29 +263,18 @@
   </div>
 </dialog>
 
-{{/* 两个「手动清理」的确认框。与删源那个一样用原生 dialog：
+{{/* 「清空」的确认框。与删源那个一样用原生 dialog：
    免费拿到 Esc 关闭与焦点陷阱，也与全站观感一致。
-   文案里的 N 由 settings.js 按按钮上的 data-purge-count 填（`将删除 N 篇`）；
-   服务端已渲染一句默认文案，JS 未加载时也能看出后果（那时按钮点了也没反应，
-   因为清理必须走 fetch）。 */}}
-<dialog id="purge-read-dialog" aria-labelledby="purge-read-title">
+   文案里的两个数由 settings.js 按按钮上的 data-purge-count / data-starred-count 填
+   （`将删除 N 篇…M 篇星标文章保留`）；服务端已按同一口径渲染了一句默认文案，
+   JS 未加载时也能看出后果（那时按钮点了也没反应，因为清理必须走 fetch）。 */}}
+<dialog id="purge-dialog" aria-labelledby="purge-title">
   <div class="sheet">
-    <h2 class="sheet-title" id="purge-read-title">清理已读文章</h2>
-    <p class="sheet-text" id="purge-read-text">将删除已读文章，星标文章会保留。此操作不可撤销。</p>
+    <h2 class="sheet-title" id="purge-title">清空文章</h2>
+    <p class="sheet-text" id="purge-text">将删除 {{.Stats.PurgeUnstarred}} 篇未加星标的文章（含已读与未读），{{.Counts.Starred}} 篇星标文章保留。文章内的全文缓存会一并删除，订阅源不受影响。此操作不可撤销。</p>
     <div class="sheet-actions">
       <button class="btn" type="button" data-action="cancel-purge">取消</button>
-      <button class="btn btn-danger" type="button" data-action="confirm-purge-read">清理</button>
-    </div>
-  </div>
-</dialog>
-
-<dialog id="purge-all-dialog" aria-labelledby="purge-all-title">
-  <div class="sheet">
-    <h2 class="sheet-title" id="purge-all-title">清空全部文章</h2>
-    <p class="sheet-text" id="purge-all-text">将删除全部文章，含星标与未读。订阅源不受影响。此操作不可撤销。</p>
-    <div class="sheet-actions">
-      <button class="btn" type="button" data-action="cancel-purge">取消</button>
-      <button class="btn btn-danger" type="button" data-action="confirm-purge-all">清空</button>
+      <button class="btn btn-danger" type="button" data-action="confirm-purge">清空</button>
     </div>
   </div>
 </dialog>

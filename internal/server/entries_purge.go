@@ -16,17 +16,19 @@ import (
 // 每批都是独立的 DELETE）。
 const purgeTimeout = 60 * time.Second
 
-// handlePurgeEntries 手动清理文章（PLAN §2 #9「手动清理」、§6 `POST /api/entries/purge`）。
+// handlePurgeEntries 手动清空文章（PLAN §2 #15「手动清理」、§6 `POST /api/entries/purge`）。
 //
-// body `{"mode":"read"|"all"}`：
-//   - read：删已读且未加星标的。星标豁免与裁旧同一条原则——收藏不可被清理误删。
-//   - all：清空全部（含星标、含未读）。
+// body `{"mode":"unstarred"}`：删掉除星标外的全部文章（已读与未读都删）。
+// 星标豁免与裁旧同一条原则——收藏不可被清理误删；文章里的全文缓存
+// （entries.content）跟着行一起删，订阅源与 favicon 一行不动。
 //
-// 其他 mode 一律 400 invalid_mode，不做「默认清空」的兜底：这个接口不可撤销，
-// 参数读错必须拒绝执行，而不是替用户猜一个更狠的默认值。
+// 其他 mode 一律 400 invalid_mode，**包括历史上的 "read" / "all"**：
+// 这个接口不可撤销，参数读错时必须拒绝执行，而不是替用户猜一个更狠的默认值。
+// 两个旧 mode 不保留兼容，是因为前端唯一调用点（settings.js）本次已同步改成
+// "unstarred"，留一条「旧 mode 也能用」的分支等于把已删的语义又养回来。
 //
 // 响应 `{"deleted":N}`，N 是真实删除的行数（各批之和）。deleted 为 0 时前端
-// 只提示「没有可清理的文章」、不重载页面。
+// 只提示「没有可清空的文章」、不重载页面。
 //
 // 删完调一次 incremental_vacuum：删行只是把页标记成空闲，db 文件不会自己缩
 // （PLAN §4 / §9）。失败只 Warn，不影响响应——空间回收失败不影响「已删掉」这个事实。
@@ -41,12 +43,10 @@ func (s *Server) handlePurgeEntries(w http.ResponseWriter, r *http.Request) {
 
 	var scope store.PurgeScope
 	switch req.Mode {
-	case "read":
-		scope = store.PurgeRead
-	case "all":
-		scope = store.PurgeAll
+	case "unstarred":
+		scope = store.PurgeUnstarred
 	default:
-		writeAPIError(w, http.StatusBadRequest, "invalid_mode", `mode 只接受 "read" 或 "all"`)
+		writeAPIError(w, http.StatusBadRequest, "invalid_mode", `mode 只接受 "unstarred"`)
 		return
 	}
 

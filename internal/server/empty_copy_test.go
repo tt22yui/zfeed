@@ -10,7 +10,7 @@ import (
 
 // TestEmptyStateCopy 钉住「空态文案按视图选」这条规则本身（纯函数层）。
 //
-// 背景：以前所有视图都写死「还没有订阅源 / 粘贴站点首页」，于是「清空全部」之后
+// 背景：以前所有视图都写死「还没有订阅源 / 粘贴站点首页」，于是清空文章之后
 // 左栏明明有一排源，中间栏却说「还没有订阅源」—— 把用户引向一个刚做完的动作。
 // 这里逐个视图钉住标题与副文案的**配对**：两者必须讲同一件事，
 // 不许出现「还没有文章」配「粘贴站点首页」这种拼错的组合。
@@ -102,7 +102,7 @@ func TestEmptyStateCopyRendered(t *testing.T) {
 		t.Fatalf("空库的首页应显示「还没有订阅源」：%s", html)
 	}
 
-	// 建一个源但不放文章：这是「有源但 0 篇」，也是「清空全部」之后的真实状态。
+	// 建一个源但不放文章：这是「有源但 0 篇」，也是清空文章之后的真实状态。
 	feed := mustCreateSettingsFeed(t, st, "https://example.com/feed", "示例源")
 
 	html := httptestGet(t, srv, "/").Body.String()
@@ -172,9 +172,10 @@ func TestEmptyStateCopyRendered(t *testing.T) {
 		}
 	}
 
-	// 清空全部之后再回首页：源还在、文章没了 —— 这正是 QA 复现的路径。
+	// 清空之后再回首页：源还在、文章没了 —— 这正是 QA 复现的路径。
 	// 先塞两篇，确认列表非空（此时模板给空态块加 hidden，文案仍在 HTML 里）；
 	// 再 purge，确认空态重新可见、且说的是「还没有文章」而不是「还没有订阅源」。
+	// 这里塞的两篇都不带星标，所以 PurgeUnstarred 会把它们都删掉。
 	if _, err := st.InsertEntries(ctx, feed.ID, []store.Entry{
 		mkEntry(0, "p0", "https://example.com/0"),
 		mkEntry(1, "p1", "https://example.com/1"),
@@ -184,14 +185,14 @@ func TestEmptyStateCopyRendered(t *testing.T) {
 	if html := httptestGet(t, srv, "/").Body.String(); !strings.Contains(html, `id="stream-empty" hidden`) {
 		t.Fatalf("有文章时空态块应带 hidden：%s", html)
 	}
-	if _, err := st.PurgeEntries(ctx, store.PurgeAll); err != nil {
+	if _, err := st.PurgeEntries(ctx, store.PurgeUnstarred); err != nil {
 		t.Fatalf("清空文章失败: %v", err)
 	}
 	purgedHTML := httptestGet(t, srv, "/").Body.String()
 	if !strings.Contains(purgedHTML, `id="stream-empty">`) {
-		t.Fatalf("清空全部后空态块应可见：%s", purgedHTML)
+		t.Fatalf("清空后空态块应可见：%s", purgedHTML)
 	}
 	if !strings.Contains(purgedHTML, "还没有文章") || strings.Contains(purgedHTML, "还没有订阅源") {
-		t.Fatalf("清空全部后应说「还没有文章」（源还在），实际：%s", purgedHTML)
+		t.Fatalf("清空后应说「还没有文章」（源还在），实际：%s", purgedHTML)
 	}
 }

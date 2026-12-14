@@ -655,6 +655,24 @@ dialog::backdrop {
   display: none !important;
 }
 
+/* 文章级图片覆盖（阅读区工具条那颗「图片开关」）。
+   默认行为完全来自上面的 html.no-images（设置页的浏览器偏好）；工具条那颗按钮
+   只改**当前这一篇**，靠 .article 上的两个 class 表达，不写 localStorage 也不写库
+   —— 切换文章时阅读区 DOM 整块替换，覆盖自然复位。
+   只命中 .article-body 里的图片：列表缩略图不在 .article 里，所以点一下不会
+   连带影响左中两栏。
+   两条规则都必须带 !important 且权重高于上面那条 `display: none !important`，
+   否则「无图模式开着时临时看一篇的图」会静默失效。
+   顺序也重要：.images-force-show 那条前面挂着 html.no-images，权重更高；
+   两者不会同时命中（app.js 只会加其中一个 class）。 */
+html.no-images .article.images-force-show .article-body img {
+  display: block !important;
+}
+
+.article.images-force-hide .article-body img {
+  display: none !important;
+}
+
 /* ---------- 设置页 ---------- */
 
 .page-settings {
@@ -733,8 +751,9 @@ dialog::backdrop {
   word-break: break-all;
 }
 
-/* 「存储」面板里的手动清理按钮行：两颗按钮同一基线，与 kv 明细拉开一点距离。
-   间距交给 flex gap 统一管，所以不再需要「相邻按钮补 margin」那种例外规则。 */
+/* 「存储」面板里的手动清空按钮行：现在只有一颗「清空」，与 kv 明细拉开一点距离。
+   间距仍然交给 flex gap 管（而不是给按钮补 margin），这样将来再加第二个入口时
+   不用改这里的规则。 */
 .purge-row {
   display: flex;
   align-items: center;

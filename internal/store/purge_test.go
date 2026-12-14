@@ -28,6 +28,9 @@ func totalEntries(t *testing.T, st *Store) int {
 
 // seedPurgeFixture 造一个源 + 四篇文章：两篇已读（其中一篇星标）、两篇未读（其中一篇星标）。
 // 返回 id 顺序：已读、已读+星标、未读、未读+星标。
+//
+// 这四种状态刚好把「清空」的判定口径夹住：已读与未读都该被删，
+// 星标（无论读写）都该留下。
 func seedPurgeFixture(t *testing.T, st *Store) []int64 {
 	t.Helper()
 
@@ -57,33 +60,36 @@ func seedPurgeFixture(t *testing.T, st *Store) []int64 {
 		}
 	}
 
-	mustMark(t, st, ids[0], true, false)  // 已读、未星标 → 会被清理
+	mustMark(t, st, ids[0], true, false)  // 已读、未星标 → 会被清空
 	mustMark(t, st, ids[1], true, true)   // 已读但星标 → 保留
-	mustMark(t, st, ids[2], false, false) // 未读 → 保留
+	mustMark(t, st, ids[2], false, false) // 未读、未星标 → 会被清空
 	mustMark(t, st, ids[3], false, true)  // 未读 + 星标 → 保留
 	return ids
 }
 
-// TestPurgeEntriesReadKeepsStarred 是「清理已读」的核心口径：
-// 只删「已读且未星标」，星标与未读一行都不能少。
-func TestPurgeEntriesReadKeepsStarred(t *testing.T) {
+// TestPurgeEntriesUnstarredKeepsStarred 钉住「清空」的核心口径：
+// 删所有未星标的（已读与未读都删），星标一行都不能少。
+func TestPurgeEntriesUnstarredKeepsStarred(t *testing.T) {
 	st := newTestStore(t)
 	ids := seedPurgeFixture(t, st)
 
-	deleted, err := st.PurgeEntries(context.Background(), PurgeRead)
+	deleted, err := st.PurgeEntries(context.Background(), PurgeUnstarred)
 	if err != nil {
-		t.Fatalf("清理已读失败: %v", err)
+		t.Fatalf("清空文章失败: %v", err)
 	}
-	if deleted != 1 {
-		t.Fatalf("应只删 1 篇（已读且未星标），实际 %d", deleted)
+	if deleted != 2 {
+		t.Fatalf("应删 2 篇（已读未星标 + 未读未星标），实际 %d", deleted)
 	}
-	if got := totalEntries(t, st); got != 3 {
-		t.Fatalf("剩 3 篇，实际 %d", got)
+	if got := totalEntries(t, st); got != 2 {
+		t.Fatalf("只剩 2 篇星标文章，实际 %d", got)
 	}
 
-	// 被删的那篇读不到了。
-	if _, err := st.GetEntry(context.Background(), ids[0]); err == nil {
-		t.Fatal("已读且未星标的文章应被删除")
+	// 两篇未星标的读不到了 —— 未读那篇也在其中（这是「清空」与旧「清理已读」
+	// 最大的区别：未读不豁免）。
+	for _, id := range []int64{ids[0], ids[2]} {
+		if _, err := st.GetEntry(context.Background(), id); err == nil {
+			t.Fatalf("未星标文章 %d 应被删除", id)
+		}
 	}
 	// 星标的两篇必须还在（含那一篇已读的）。
 	for _, id := range []int64{ids[1], ids[3]} {
@@ -95,29 +101,8 @@ func TestPurgeEntriesReadKeepsStarred(t *testing.T) {
 			t.Fatalf("文章 %d 的星标状态被改坏了", id)
 		}
 	}
-	// 未读的那篇也在。
-	if _, err := st.GetEntry(context.Background(), ids[2]); err != nil {
-		t.Fatalf("未读文章必须保留: %v", err)
-	}
-}
 
-// TestPurgeEntriesAll 清空全部：含星标、含未读，一篇不剩。
-func TestPurgeEntriesAll(t *testing.T) {
-	st := newTestStore(t)
-	seedPurgeFixture(t, st)
-
-	deleted, err := st.PurgeEntries(context.Background(), PurgeAll)
-	if err != nil {
-		t.Fatalf("清空全部失败: %v", err)
-	}
-	if deleted != 4 {
-		t.Fatalf("应删 4 篇，实际 %d", deleted)
-	}
-	if got := totalEntries(t, st); got != 0 {
-		t.Fatalf("清空后应为 0 篇，实际 %d", got)
-	}
-
-	// 订阅源本身不受影响（设置页文案承诺「订阅源不受影响」；分组已删，文案随之收窄）。
+	// 订阅源本身不受影响（设置页文案承诺「订阅源不受影响」）。
 	feeds, err := st.ListFeeds(context.Background())
 	if err != nil {
 		t.Fatalf("读取订阅源失败: %v", err)
@@ -128,24 +113,22 @@ func TestPurgeEntriesAll(t *testing.T) {
 }
 
 // TestPurgeEntriesEmptyDB 空库返回 0 且不报错：
-// 前端拿 deleted==0 只提示「没有可清理的文章」，不能变成一条错误。
+// 前端拿 deleted==0 只提示「没有可清空的文章」，不能变成一条错误。
 func TestPurgeEntriesEmptyDB(t *testing.T) {
 	st := newTestStore(t)
 
-	for _, scope := range []PurgeScope{PurgeRead, PurgeAll} {
-		deleted, err := st.PurgeEntries(context.Background(), scope)
-		if err != nil {
-			t.Fatalf("空库清理（scope=%d）不该报错: %v", scope, err)
-		}
-		if deleted != 0 {
-			t.Fatalf("空库清理（scope=%d）应返回 0，实际 %d", scope, deleted)
-		}
+	deleted, err := st.PurgeEntries(context.Background(), PurgeUnstarred)
+	if err != nil {
+		t.Fatalf("空库清空不该报错: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("空库清空应返回 0，实际 %d", deleted)
 	}
 }
 
-// TestPurgeEntriesReadNothingToDo 全是星标时「清理已读」返回 0，
+// TestPurgeEntriesAllStarredNothingToDelete 全是星标时返回 0，
 // 确认星标豁免在批量语句里也是硬条件。
-func TestPurgeEntriesReadNothingToDo(t *testing.T) {
+func TestPurgeEntriesAllStarredNothingToDelete(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 
@@ -159,15 +142,32 @@ func TestPurgeEntriesReadNothingToDo(t *testing.T) {
 	}
 	mustMark(t, st, items[0].ID, true, true)
 
-	deleted, err := st.PurgeEntries(ctx, PurgeRead)
+	deleted, err := st.PurgeEntries(ctx, PurgeUnstarred)
 	if err != nil {
-		t.Fatalf("清理已读失败: %v", err)
+		t.Fatalf("清空文章失败: %v", err)
 	}
 	if deleted != 0 {
 		t.Fatalf("全星标时应删 0 篇，实际 %d", deleted)
 	}
 	if got := totalEntries(t, st); got != 1 {
 		t.Fatalf("星标文章必须保留，实际剩 %d 篇", got)
+	}
+}
+
+// TestPurgeEntriesUnknownScope 非零范围必须报错而不是删任何东西。
+//
+// PurgeUnstarred 的值是 0（iota 的第一个），这恰好是任何整数的零值，
+// 所以「未知范围」在这里只能由一个非零值构造出来。这条测试盯的是
+// purgeBatchSQL 里那次 `ok` 判断 —— 写成 if/else 就再也拦不住了。
+func TestPurgeEntriesUnknownScope(t *testing.T) {
+	st := newTestStore(t)
+	seedPurgeFixture(t, st)
+
+	if _, err := st.PurgeEntries(context.Background(), PurgeScope(99)); err == nil {
+		t.Fatal("未知的清理范围应返回错误")
+	}
+	if got := totalEntries(t, st); got != 4 {
+		t.Fatalf("未知范围不该删任何行，实际剩 %d 篇", got)
 	}
 }
 
@@ -186,8 +186,8 @@ func TestWALCheckpointAfterPurge(t *testing.T) {
 	ctx := context.Background()
 	seedPurgeFixture(t, st)
 
-	if _, err := st.PurgeEntries(ctx, PurgeAll); err != nil {
-		t.Fatalf("清空全部失败: %v", err)
+	if _, err := st.PurgeEntries(ctx, PurgeUnstarred); err != nil {
+		t.Fatalf("清空文章失败: %v", err)
 	}
 	if err := st.IncrementalVacuum(ctx); err != nil {
 		t.Fatalf("回收空间失败: %v", err)
@@ -196,16 +196,16 @@ func TestWALCheckpointAfterPurge(t *testing.T) {
 		t.Fatalf("checkpoint 失败: %v", err)
 	}
 
-	// 连接没被那条 PRAGMA 占死：还能正常读写。
-	if got := totalEntries(t, st); got != 0 {
-		t.Fatalf("清空后应为 0 篇，实际 %d", got)
+	// 连接没被那条 PRAGMA 占死：还能正常读写。星标的两篇按口径留着。
+	if got := totalEntries(t, st); got != 2 {
+		t.Fatalf("清空后应剩 2 篇星标文章，实际 %d", got)
 	}
 	if _, err := st.LoadCounts(ctx); err != nil {
 		t.Fatalf("checkpoint 之后查询应正常: %v", err)
 	}
 
-	// 空库上再来一次也不该报错（重复清理是常见路径）。
+	// 清空之后再 checkpoint 一次也不该报错（重复清理是常见路径）。
 	if err := st.WALCheckpoint(ctx); err != nil {
-		t.Fatalf("空库上 checkpoint 不该报错: %v", err)
+		t.Fatalf("重复 checkpoint 不该报错: %v", err)
 	}
 }

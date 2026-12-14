@@ -150,17 +150,18 @@ func (s *Store) FeedUnreadCount(ctx context.Context, feedID int64) (int, error) 
 //
 // 全部是派生量（All = 所有行），未读 / 星标各是一次 COUNT。
 //
-// PurgeRead 是「清理已读」会删掉的行数（已读且未加星标）。它不进左栏，
-// 只用于设置页二次确认里的「将删除 N 篇」——那个数字必须与 PurgeEntries(PurgeRead)
-// 的实际删除口径完全一致（星标豁免），否则确认框承诺的数量和真删的对不上。
+// PurgeUnstarred 是设置页那颗「清空」会删掉的行数（所有未加星标，含已读与未读）。
+// 它不进左栏，只用于按钮文案「清空 N 篇」与二次确认里的「将删除 N 篇」——
+// 那个数字必须与 PurgeEntries(PurgeUnstarred) 的实际删除口径完全一致
+// （同为 `is_starred = 0`），否则确认框承诺的数量和真删的对不上。
 //
 // **每次实时查库，不许在内存里缓存**：裁旧是物理删除（PLAN §5.6），
 // 缓存一个数就会在删行之后长期偏高，用户看到的是「已删除的文章还在计数里」。
 type EntryCounts struct {
-	All       int
-	Unread    int
-	Starred   int
-	PurgeRead int
+	All            int
+	Unread         int
+	Starred        int
+	PurgeUnstarred int
 }
 
 // EntryCounts 一次取齐四个数，避免多次往返。
@@ -171,8 +172,8 @@ func (s *Store) EntryCounts(ctx context.Context) (EntryCounts, error) {
 			(SELECT COUNT(*) FROM entries),
 			(SELECT COUNT(*) FROM entries WHERE is_read = 0),
 			(SELECT COUNT(*) FROM entries WHERE is_starred = 1),
-			(SELECT COUNT(*) FROM entries WHERE is_read = 1 AND is_starred = 0)
-	`).Scan(&c.All, &c.Unread, &c.Starred, &c.PurgeRead)
+			(SELECT COUNT(*) FROM entries WHERE is_starred = 0)
+	`).Scan(&c.All, &c.Unread, &c.Starred, &c.PurgeUnstarred)
 	if err != nil {
 		return EntryCounts{}, fmt.Errorf("统计文章计数: %w", err)
 	}

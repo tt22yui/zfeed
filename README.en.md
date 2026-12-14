@@ -73,9 +73,9 @@ glance whether this fits.
 - Starred articles are permanently exempt from cache trimming, so a busy feed cannot push them out
 - The per-feed cache limit has four steps only — 20 / 50 / 100 / 200 articles, 50 by default.
   Trimming runs after each fetch (starred exempt, unread not exempt)
-- Manual purge: the storage panel in settings can "purge read" (stars kept) or "clear everything"
-  (stars included). Both ask for confirmation, cannot be undone, leave feeds intact,
-  and reclaim database space afterwards
+- Manual purge: the storage panel in settings has one "clear (stars kept)" button. It deletes
+  every unstarred article (read and unread alike) together with their cached full text, asks
+  for confirmation, cannot be undone, leaves feeds intact, and reclaims database space afterwards
 
 **Keyword filtering**
 
@@ -85,7 +85,7 @@ glance whether this fits.
   it never takes cache space and never shows up in the list
 - ASCII is compared case-insensitively (`Spam` matches `spam`); CJK matches literally
 - Only new articles are blocked: changing the rules never makes already-stored articles vanish.
-  To clear history use "purge read" / "clear everything"
+  To clear history use "clear (stars kept)"
 - One keyword may be up to 64 characters, at most 200 keywords; going over is a clear error
   rather than a silent truncation
 
