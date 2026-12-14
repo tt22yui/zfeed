@@ -1,16 +1,18 @@
 // 竹简 zfeed — 原生 JS，无框架、无构建链。
 //
 // 只做这几件事：
-// 1. 添加订阅（POST /api/feeds）
-// 2. 点列表项 → 拉 /partials/reader/{id} 替换阅读区，并静默把这篇标为已读
-// 3. 滚到底 → 拉 /partials/entries 追加下一页
-// 4. 左栏未读数每 60s 轮询刷新
-// 5. 窄屏导航抽屉与轻提示
-// 6. 阅读区工具条：已读 / 星标 / 全文抓取 / 图片开关（PATCH、POST /api/entries/…）
-// 7. 打开「只给了摘要」的文章时自动抓一次全文（可用 localStorage 关掉）
-// 8. 左栏 favicon 加载失败时回落到首字母块
-// 9. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 10 条）
-// 10. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
+// 1. 点列表项 → 拉 /partials/reader/{id} 替换阅读区，并静默把这篇标为已读
+// 2. 滚到底 → 拉 /partials/entries 追加下一页
+// 3. 左栏未读数每 60s 轮询刷新
+// 4. 窄屏导航抽屉与轻提示
+// 5. 阅读区工具条：已读 / 星标 / 全文抓取 / 图片开关（PATCH、POST /api/entries/…）
+// 6. 打开「只给了摘要」的文章时自动抓一次全文（固定行为，没有开关）
+// 7. 左栏 favicon 加载失败时回落到首字母块
+// 8. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 9 条）
+// 9. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
+//
+// 「添加订阅」不在本文件里：那条流程已经搬进设置页（static/settings.js），
+// 左栏顶上的「+」换成了设置图标。
 //
 // 已读机制（2026-12-11 定稿）：**打开即已读，没有开关**。
 // 之前那套「正文滚过 70% 且停留 2s 才算读过」已整套删除：它要求用户停在底部，
@@ -658,73 +660,6 @@
     // 这个按钮节点连着自己的 disabled 一起被丢掉，新渲染的按钮本来就是可点的。
   }
 
-  /* ---------- 添加订阅 ---------- */
-
-  var dialog = document.getElementById("add-feed-dialog");
-
-  function openAddFeed() {
-    closeSidebar();
-    if (!dialog) return;
-    if (typeof dialog.showModal === "function") {
-      dialog.showModal();
-    } else {
-      dialog.setAttribute("open", "");
-    }
-    // 用 id 定位而不是 name：这个输入框的 name 被刻意改成非语义名
-    // （zfeed-feed-url）来降低浏览器自动填充的命中率，按 name 取会跟着一起变。
-    var input = dialog.querySelector("#feed-url");
-    if (input) input.focus();
-  }
-
-  function closeDialog() {
-    if (!dialog) return;
-    if (typeof dialog.close === "function") {
-      dialog.close();
-    } else {
-      dialog.removeAttribute("open");
-    }
-  }
-
-  if (dialog) {
-    // 点遮罩关闭：事件目标就是 dialog 本身时说明点在了 backdrop 上
-    dialog.addEventListener("click", function (event) {
-      if (event.target === dialog) closeDialog();
-    });
-  }
-
-  var form = document.getElementById("add-feed-form");
-  if (form) {
-    form.addEventListener("submit", function (event) {
-      event.preventDefault();
-      var input = form.querySelector("#feed-url");
-      var value = (input && input.value ? input.value : "").trim();
-      if (!value) return;
-
-      var submit = form.querySelector("button[type=submit]");
-      if (submit) submit.disabled = true;
-      toast("正在查找订阅源…");
-
-      apiJSON("POST", "/api/feeds", { url: value })
-        .then(function (data) {
-          closeDialog();
-          form.reset();
-
-          var title = data && data.feed && data.feed.title ? data.feed.title : value;
-          var inserted = data && typeof data.inserted === "number" ? data.inserted : 0;
-          toast(inserted > 0 ? "已添加「" + title + "」，新增 " + inserted + " 篇" : "已添加「" + title + "」，暂无新文章");
-
-          refreshSidebar();
-          refreshList();
-        })
-        .catch(function (err) {
-          toast(err.message || "添加失败");
-        })
-        .then(function () {
-          if (submit) submit.disabled = false;
-        });
-    });
-  }
-
   /* ---------- 全局点击委托 ---------- */
 
   document.addEventListener("click", function (event) {
@@ -749,12 +684,6 @@
         break;
       case "close-sidebar":
         closeSidebar();
-        break;
-      case "add-feed":
-        openAddFeed();
-        break;
-      case "close-dialog":
-        closeDialog();
         break;
       case "close-reader":
         body.classList.remove("is-reading");

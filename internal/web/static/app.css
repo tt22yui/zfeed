@@ -298,11 +298,6 @@ button {
   color: var(--ink-3);
 }
 
-.sidebar-foot {
-  margin-top: auto;
-  padding-top: 16px;
-}
-
 /* ---------- 中栏 ---------- */
 
 .stream-head {
@@ -767,6 +762,29 @@ html.no-images .article.images-force-show .article-body img {
   color: var(--ink-3);
 }
 
+/* ---------- 设置页：添加订阅 ---------- */
+
+/* 一行「输入框 + 添加」：输入框吃掉剩余宽度，按钮不跟着缩。
+   按钮高度对齐 40px 的 .field（默认 .btn 是 30px）—— 这一行里它是主操作，
+   比输入框矮一截会显得像次要按钮。
+   窄屏允许换行：320px 下硬挤会只剩一小截可输入区域。 */
+.add-feed-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.add-feed-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.add-feed-form .btn {
+  height: 40px;
+  padding: 0 18px;
+}
+
 /* ---------- 设置页：阅读偏好 ---------- */
 
 .pref-row {
@@ -983,7 +1001,7 @@ html.no-images .article.images-force-show .article-body img {
 
 /* ---------- 左栏：品牌行与订阅源列表 ---------- */
 
-/* 「刷新全部」与「添加订阅」并排放在 brand 行右侧，中间不留额外间距：
+/* 「刷新全部」与设置图标并排放在 brand 行右侧，中间不留额外间距：
    两个图标按钮本来就有 28px 的点击盒。 */
 .brand-actions {
   display: flex;
@@ -1594,15 +1612,6 @@ html.no-images .article.images-force-show .article-body img {
   margin: 4px 0 2px;
   color: var(--ink-3);
   font-size: 13px;
-}
-
-.feeds-empty-link {
-  color: var(--accent);
-  border-bottom: 1px solid var(--accent-line);
-}
-
-.feeds-empty-link:hover {
-  border-bottom-color: var(--accent);
 }
 
 /* 服务端与脚本都用 hidden 属性切空状态，这里保证它压得住上面的布局规则。 */

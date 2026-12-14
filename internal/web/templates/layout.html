@@ -43,7 +43,9 @@
   </section>
 </div>
 
-{{template "add-feed-dialog" .}}
+{{/* 轻提示容器。原先住在 partials/dialog.html 里（和「添加订阅」弹层一起），
+     现在弹层随功能搬进设置页而删除，容器留在这里 —— toast 在阅读页仍然要用。 */}}
+<div class="toast-wrap" id="toast-wrap" role="status" aria-live="polite"></div>
 
 {{/* 右键菜单容器。放在这里（与 toast 同级、body 末尾）而不是被右键的区域内部：
      左栏每 60s 被 refreshSidebar 用 innerHTML 整块替换，列表在刷新与翻页时也会重建，

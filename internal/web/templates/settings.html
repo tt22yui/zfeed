@@ -28,6 +28,29 @@
     <h1 class="settings-title">设置</h1>
   </header>
 
+  {{/* 添加订阅：原先在左栏 brand 行有一颗「+」并弹层，现在整块搬到这里。
+       理由是不常用 —— 加源是低频动作，一级界面上那一格腾出来给了设置。
+       这里不做弹层：设置页本身就是「一次性把事情做完」的地方，输入框直接摊开
+       比再点一次「添加」少一步。服务端仍然是 POST /api/feeds（自动发现同一条路），
+       成功后整页重载，让下面那张表自己长出新区块 —— 不在前端手拼一行表格。 */}}
+  <section class="panel" id="add-feed">
+    <h2 class="panel-title">添加订阅</h2>
+    <p class="pref-hint">粘贴站点首页或 feed 地址，竹简会自己找出订阅入口。</p>
+
+    <form class="add-feed-form" id="add-feed-form" autocomplete="off">
+      <label class="visually-hidden" for="feed-url">订阅地址</label>
+      {{/* name 刻意不用 url / email 这类语义名：Chrome 的自动填充会按 name 猜字段，
+           改成 zfeed-feed-url 之后它认不出来，再配合 readonly 守卫（autofill.js）
+           与那组 autocomplete/autocapitalize 属性，才勉强按得住。
+           注意不要再靠 name 取这个输入框，用 id（settings.js 已改用 #feed-url）。 */}}
+      <input class="field add-feed-input" id="feed-url" name="zfeed-feed-url" type="text" inputmode="url"
+             placeholder="https://example.com" required
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             readonly data-no-autofill>
+      <button class="btn btn-primary" type="submit">添加</button>
+    </form>
+  </section>
+
   <section class="panel" id="feeds-panel">
     <h2 class="panel-title">订阅源</h2>
 
@@ -110,7 +133,7 @@
     </div>
 
     <p class="feeds-empty" id="feeds-empty" {{if .SettingsFeeds}}hidden{{end}}>
-      还没有订阅源。<a class="feeds-empty-link" href="/">回首页添加第一个</a>
+      还没有订阅源。在上面粘贴一个地址即可。
     </p>
   </section>
 

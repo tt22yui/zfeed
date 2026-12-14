@@ -16,7 +16,9 @@
   <p class="empty-title">{{.EmptyTitle}}</p>
   <p class="empty-text">{{.EmptyText}}</p>
   {{if and (eq .View "all") (not .Feeds)}}
-  <button class="btn btn-primary" type="button" data-action="add-feed">添加订阅</button>
+  {{/* 添加订阅已挪进设置页，这里不再开弹层，只是一个跳转。
+       `#add-feed` 让设置页把光标落到输入框上（settings.js 按 hash 处理）。 */}}
+  <a class="btn btn-primary" href="/settings#add-feed">添加订阅</a>
   {{end}}
 </div>
 {{end}}

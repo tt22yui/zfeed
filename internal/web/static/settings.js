@@ -134,6 +134,53 @@
     });
   }
 
+  /* ---------- 添加订阅 ---------- */
+
+  // 与原来的弹层同一个接口（POST /api/feeds）：服务端做自动发现，前端只是把地址送去。
+  // 成功后**整页重载**而不是在前端手拼一行表格 —— 表格一行里有六格、两个下拉，
+  // 复制一份结构等于让「加源后的行」和「服务端渲染的行」永远可能对不上；
+  // 重载还能顺手把左栏那一块（首页的）与新计数一并对齐。
+  // 重载前的提示走 setFlash，落在 reload 之后的 toast 上，用户不会什么都看不到。
+  var addFeedForm = document.getElementById("add-feed-form");
+  if (addFeedForm) {
+    var addFeedInput = addFeedForm.querySelector("#feed-url");
+    var addFeedSubmit = addFeedForm.querySelector("button[type=submit]");
+
+    addFeedForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var value = (addFeedInput && addFeedInput.value ? addFeedInput.value : "").trim();
+      // required 只在浏览器原生校验里拦一次；脚本里再判一次是因为 trim 之后可能为空。
+      if (!value) return;
+
+      if (addFeedSubmit) addFeedSubmit.disabled = true;
+      toast("正在查找订阅源…");
+
+      apiJSON("POST", "/api/feeds", { url: value })
+        .then(function (data) {
+          var title = data && data.feed && data.feed.title ? data.feed.title : value;
+          var inserted = data && typeof data.inserted === "number" ? data.inserted : 0;
+          flashAndReload(
+            inserted > 0 ? "已添加「" + title + "」，新增 " + inserted + " 篇" : "已添加「" + title + "」，暂无新文章"
+          );
+        })
+        .catch(function (err) {
+          // 失败留在本页：地址还在输入框里，改一个字就能重试，重载会把内容清掉。
+          toast(err.message || "添加失败");
+          if (addFeedSubmit) addFeedSubmit.disabled = false;
+        });
+    });
+
+    // 首页空态的「添加订阅」是 /settings#add-feed：把光标直接落到输入框，
+    // 少一次「页面已经开了，还得再找一下输入框在哪」。
+    // 必须等 autofill.js 把那层 readonly 摘掉之后再 focus（两者都是 defer，
+    // autofill.js 先执行、注册 focusin 守卫；这里延迟一帧最稳）。
+    if (window.location.hash === "#add-feed" && addFeedInput) {
+      requestAnimationFrame(function () {
+        addFeedInput.focus();
+      });
+    }
+  }
+
   /* ---------- 数字 ---------- */
 
   // 严格读整数：空串、小数、非数字一律算非法。
