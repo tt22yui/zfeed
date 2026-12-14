@@ -517,11 +517,11 @@
 
   /* ---------- 打开文章时自动展开全文（PLAN §2 #8） ---------- */
 
-  // 与「打开即已读」同构：开关只决定「这台浏览器要不要多发一个 POST」，
-  // 属于客户端行为，因此进 localStorage 而不是库；只在关闭时写 "off"。
-  // 与 settings.js 的 AUTO_FULLTEXT_KEY 必须一致（设置页同一把键）。
-  var AUTO_FULLTEXT_KEY = "zfeed.autoFullText";
-
+  // 这是固定行为，没有开关：以前有一把 localStorage["zfeed.autoFullText"]
+  // 让用户能关掉，但「源只给摘要」是每篇文章各自的属性，服务端已经判过
+  // （needsAutoFullText → data-auto-fulltext），能抓就该抓；关掉它只是把
+  // 「摘要只有两行」留给用户自己承受。设置页对应的开关已一并删除。
+  //
   // 这里刻意**不存**任何「这篇已经抓过」的状态。
   //
   // 曾经有过 autoFullText = { id, done } 两个字段，但 done 在发请求的同一行就被置真、
@@ -532,14 +532,7 @@
   //   - armAutoFullText 只在 openEntry 里调用一次，没有重复触发的路径；
   //   - 重开同一篇时后端已有缓存正文（entries.content），fetch-content 直接回
   //     cached:true，不会真的再抓一遍原站 —— 去重是后端的职责，不该在前端再抄一份。
-  function autoFullTextEnabled() {
-    try {
-      return window.localStorage.getItem(AUTO_FULLTEXT_KEY) !== "off";
-    } catch (e) {
-      return true; // 隐私模式下读不到，按默认（开）处理
-    }
-  }
-
+  //
   // 换文章后调用一次。服务端已经判定过「这篇值不值得抓」（needsAutoFullText：
   // 没有缓存正文、有 http(s) 原文地址、摘要短或写着「阅读全文」），这里只按它给的
   // 数据属性走，不重复判断一遍摘要长短 —— 判定逻辑只该有一份。
@@ -548,7 +541,7 @@
   function armAutoFullText() {
     var article = articleEl();
     var id = articleID();
-    if (!article || !id || !autoFullTextEnabled()) return;
+    if (!article || !id) return;
     if (article.getAttribute("data-auto-fulltext") !== "1") return;
 
     var button = article.querySelector('[data-action="fetch-content"]');

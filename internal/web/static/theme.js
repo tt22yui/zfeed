@@ -100,9 +100,8 @@
   //   列表缩略图与正文图片会先按正常样式画出来、开始下载，然后才被藏掉——
   //   用户看到一次闪现，流量也已经出去了。
   //
-  // 存储：localStorage["zfeed.noImages"]，默认关。与 zfeed.autoFullText 的约定相反：
-  //   那个默认开、只在关时写 "off"；这个默认关，所以只在开时写 "on"。
-  //   两种方向都是「让缺失的键等于默认值」，区别只在于默认值是哪一头。
+  // 存储：localStorage["zfeed.noImages"]，默认关，只在开时写 "on"
+  //   （让「缺失的键」等于默认值）。
   var IMAGES_KEY = "zfeed.noImages";
   var NO_IMAGES_CLASS = "no-images";
 

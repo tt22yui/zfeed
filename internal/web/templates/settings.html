@@ -144,20 +144,13 @@
   </section>
 
   {{/* 阅读偏好：勾选状态由 settings.js 从 localStorage 读出来回填，
-         服务端不参与——这两个开关只影响「这台浏览器要不要多发一个请求 / 要不要显示图片」，
-         不落库（理由见 settings.js 顶部注释）。默认勾选，与 JS 缺省一致：
-         JS 未加载时复选框是 checked，跟实际行为（默认开）不会打架。
-         无图模式则相反：默认关，所以模板里**不带** checked。 */}}
+         服务端不参与——这个开关只影响「这台浏览器要不要显示图片」，不落库
+         （理由见 settings.js 顶部注释）。默认关，所以模板里**不带** checked：
+         JS 未加载时复选框是空的，跟实际行为（默认开图）不会打架。
+         自动展开全文曾经也在这里，已改成固定行为（没有开关），不再出现在面板里。 */}}
   <section class="panel">
     <h2 class="panel-title">阅读</h2>
     <div class="pref-row">
-      <input class="pref-check" id="pref-auto-fulltext" type="checkbox" checked data-pref="autoFullText">
-      <div>
-        <label class="pref-label" for="pref-auto-fulltext">打开文章时自动展开全文</label>
-        <p class="pref-hint">源只给摘要时本地抓取原文并缓存，失败保留摘要。开关只存在这台浏览器。</p>
-      </div>
-    </div>
-    <div class="pref-row pref-row-next">
       {{/* 默认关，所以这里不写 checked：JS 未加载时复选框是空的，与默认行为一致。 */}}
       <input class="pref-check" id="pref-no-images" type="checkbox" data-pref="noImages">
       <div>

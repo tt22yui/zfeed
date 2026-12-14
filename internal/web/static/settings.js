@@ -7,7 +7,7 @@
 // 4. 删源（DELETE，先过原生 dialog 确认）
 // 5. 关键字过滤（POST /api/settings/keywords，每次提交全量数组）
 // 6. 轻提示
-// 7. 阅读偏好（localStorage）：打开文章自动展开全文、无图模式
+// 7. 阅读偏好（localStorage）：无图模式（自动展开全文已固定开启，无开关）
 // 8. 外观偏好（localStorage）：浅色 / 深色 / 跟随系统
 // 9. 手动清空文章（POST /api/entries/purge：删除星标外的全部文章）
 // 10. 导入 OPML（读文件 → POST /api/opml）
@@ -681,41 +681,6 @@
   // 首屏对齐一次：模板按 .Keywords 渲染好了标签，但空态提示的显隐
   // 只在模板里判过一次，JS 起手再核一遍，避免两边判据不一致时留一块空提示。
   syncKeywordEmpty();
-
-  /* ---------- 阅读偏好：打开文章时自动展开全文 ---------- */
-
-  // 键值与 app.js 的 AUTO_FULLTEXT_KEY 必须一致：只在「关」的时候写 "off"，
-  // 键不存在（或被隐私模式挡住读不到）一律视为开。
-  // 之所以放 localStorage：它同样只是「这台浏览器要不要发这个请求」，
-  // 而且「源只给摘要」是每篇文章各自的属性，服务端已经判过，
-  // 不需要再为它新增一套 settings 读写。
-  var AUTO_FULLTEXT_KEY = "zfeed.autoFullText";
-
-  function readAutoFullText() {
-    try {
-      return window.localStorage.getItem(AUTO_FULLTEXT_KEY) !== "off";
-    } catch (e) {
-      return true;
-    }
-  }
-
-  function writeAutoFullText(enabled) {
-    try {
-      if (enabled) window.localStorage.removeItem(AUTO_FULLTEXT_KEY);
-      else window.localStorage.setItem(AUTO_FULLTEXT_KEY, "off");
-    } catch (e) {
-      /* 存不下就算了：下次进设置页会回到默认（开） */
-    }
-  }
-
-  var autoFullTextCheck = document.querySelector('[data-pref="autoFullText"]');
-  if (autoFullTextCheck) {
-    autoFullTextCheck.checked = readAutoFullText();
-    autoFullTextCheck.addEventListener("change", function () {
-      writeAutoFullText(autoFullTextCheck.checked);
-      toast(autoFullTextCheck.checked ? "已开启：打开文章时自动展开全文" : "已关闭：打开文章时自动展开全文");
-    });
-  }
 
   /* ---------- 阅读偏好：无图模式 ---------- */
 

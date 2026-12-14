@@ -799,10 +799,6 @@ html.no-images .article.images-force-show .article-body img {
 
 /* 同一个面板里的第二个偏好转：与上一个拉开距离，避免两组「勾选框 + 说明」
    挤成一坨看不出是两件事。 */
-.pref-row-next {
-  margin-top: 14px;
-}
-
 /* ---------- 设置页：OPML 导入 / 导出 ---------- */
 
 /* 一行放「导出按钮 + 文件选择 + 导入按钮」，三者同一基线。 */
