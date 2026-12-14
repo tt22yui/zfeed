@@ -1,0 +1,43 @@
+# zfeed · 竹简 —— 单容器部署（极空间 / 普通 Docker 通用）
+#
+# 极空间用法：Docker → Compose → 创建项目 → 粘贴本文件内容。
+# 以后升级：Compose → zfeed 项目 → 详情 → Compose配置 → 重新构建，
+# 勾选「使用最新版本镜像构建」。容器配置与数据卷都会保留。
+#
+# ⚠️ 数据与迁移
+#   /data 是唯一需要持久化的目录（zfeed.db + icons/）。SQLite 迁移只进不退，
+#   升级前先停容器，把下面 ./data 指向的目录整个拷一份备份。
+#   如果当前容器用的是「文件夹映射」，./data 必须指向原来那个数据目录；
+#   填错就会变成空库，旧文章不会自动出现。极空间里用「查询路径」拿实际路径。
+#
+# ⚠️ 三条硬约束（写了就起不来或写坏数据）
+#   1. 不要加 user: —— 程序要以 root 起步修正宿主目录属主，然后自己降权到 65532。
+#   2. 数据目录不要和别的服务共用 —— 程序会把目录及内容的属主改成 65532。
+#   3. 不要用 NFS / SMB 共享目录作数据目录 —— 改不了属主，启动会直接失败。
+#
+# ⚠️ 首次使用
+#   1. 现有容器也叫 zfeed，同名会冲突：先在 Docker → 容器里删除旧容器。
+#      只删容器，不要删数据目录、不要删镜像（留着当回滚退路）。
+#   2. ACR 上的镜像要等下一次打 tag 的流水线跑完才会有。在那之前可以把 image
+#      临时改成你已经导入过的 ghcr.io/tt22yui/zfeed:vX.Y.Z，
+#      等 ACR 上出现 latest 后再改回来。
+
+services:
+  zfeed:
+    image: registry.cn-shanghai.aliyuncs.com/nologin/zfeed:latest
+    container_name: zfeed
+    restart: unless-stopped
+    ports:
+      - "9080:9080"
+    volumes:
+      # 宿主目录挂载：极空间的「文件夹映射」属于这一类。
+      # 改成你的实际路径，例如 /volume1/docker/zfeed/data:/data
+      - ./data:/data
+    # 与 Dockerfile 里的 HEALTHCHECK 保持一致；镜像本身也带了一条，
+    # 这里显式写出来是为了让 NAS 面板能稳定显示健康状态。
+    healthcheck:
+      test: ["CMD", "/zfeed", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
