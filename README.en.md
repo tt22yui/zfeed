@@ -54,8 +54,10 @@ glance whether this fits.
 - Images are loaded through a built-in proxy, which sidesteps hotlink protection
 - No-image mode: one checkbox in the reading panel of settings hides article images and list
   thumbnails; hidden images are not downloaded
-- Full-text extraction: opening an article fetches and caches its body automatically (can be
-  turned off in settings); on failure the original summary is kept and the button stays available
+- The article toolbar has an image toggle: it overrides the setting for the current article only,
+  never writes settings or the database, and resets when you switch articles
+- Full-text extraction: opening an article fetches and caches its body automatically (fixed
+  behavior, no toggle); on failure the original summary is kept and the button stays available
   for a manual retry
 
 **Read state**
@@ -121,7 +123,14 @@ docker run -d --name zfeed -p 9080:9080 -v zfeed-data:/data --restart unless-sto
 The image is built by a pipeline triggered on tag push and published to `ghcr.io/tt22yui/zfeed`,
 so that address only resolves once the first tag has been pushed. Until then use option 1.
 
-Then open <http://localhost:9080>. The first visit is an empty screen — paste a feed URL into it.
+### Option 3: docker compose
+
+The [`docker-compose.yml`](docker-compose.yml) in the repo root is a ready-made example (it pulls
+from an Aliyun ACR mirror and uses `./data:/data`). Adjust the image and data directory as the
+comments explain, then run `docker compose up -d`.
+
+Then open <http://localhost:9080>. The first visit is an empty screen — click the gear icon at the
+top of the sidebar to open settings and paste a feed URL into the "Add feed" panel.
 
 ## Run from source (no Docker)
 
@@ -231,7 +240,6 @@ personal use.
 Not done yet:
 
 - A prominent indicator for feeds that keep failing (only a status column on the settings page today)
-- A `docker compose` file
 
 ## License
 
