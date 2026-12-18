@@ -374,7 +374,8 @@ func TestQASrvSettingsNoInlineHandlersOrStyles(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestQAReaderImagesTogglePlacementAndShape 钉住工具条图片开关的位置与形状：
-// 在「抓取全文」之后、「原文」之前；不带 aria-pressed；两个图标常驻；有 .tool-label。
+// 在「原文」之前；不带 aria-pressed；两个图标常驻；有 .tool-label；
+// 且「抓取全文」按钮已经删掉（自动展开是固定行为，不留重复的手动入口）。
 func TestQASrvReaderImagesTogglePlacementAndShape(t *testing.T) {
 	srv, st := newSettingsTestServer(t)
 	ids := qaSeedStates(t, st)
@@ -386,16 +387,19 @@ func TestQASrvReaderImagesTogglePlacementAndShape(t *testing.T) {
 	}
 	html := rec.Body.String()
 
-	// 1) 顺序：fetch-content < toggle-images < 原文。
-	fetchAt := strings.Index(html, `data-action="fetch-content"`)
+	// 0) 工具条里不该再有「抓取全文」按钮。
+	if strings.Contains(html, `data-action="fetch-content"`) {
+		t.Fatalf("阅读区不应再有「抓取全文」按钮：自动展开全文已是固定行为")
+	}
+
+	// 1) 顺序：toggle-images < 原文。
 	imagesAt := strings.Index(html, `data-action="toggle-images"`)
 	sourceAt := strings.Index(html, `title="在新标签页打开原文"`)
-	if fetchAt < 0 || imagesAt < 0 || sourceAt < 0 {
-		t.Fatalf("工具条三颗按钮缺一：fetch=%d images=%d source=%d", fetchAt, imagesAt, sourceAt)
+	if imagesAt < 0 || sourceAt < 0 {
+		t.Fatalf("工具条两颗按钮缺一：images=%d source=%d", imagesAt, sourceAt)
 	}
-	if !(fetchAt < imagesAt && imagesAt < sourceAt) {
-		t.Fatalf("图片开关必须在「抓取全文」之后、「原文」之前（位置 %d / %d / %d）",
-			fetchAt, imagesAt, sourceAt)
+	if !(imagesAt < sourceAt) {
+		t.Fatalf("图片开关必须在「原文」之前（位置 %d / %d）", imagesAt, sourceAt)
 	}
 
 	btn := qaButton(t, html, "toggle-images")

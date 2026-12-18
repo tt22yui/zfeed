@@ -5,7 +5,7 @@
 // 2. 滚到底 → 拉 /partials/entries 追加下一页
 // 3. 左栏未读数每 60s 轮询刷新
 // 4. 窄屏导航抽屉与轻提示
-// 5. 阅读区工具条：已读 / 星标 / 全文抓取 / 图片开关（PATCH、POST /api/entries/…）
+// 5. 阅读区工具条：已读 / 星标 / 图片开关（PATCH /api/entries/…）
 // 6. 打开「只给了摘要」的文章时自动抓一次全文（固定行为，没有开关）
 // 7. 左栏 favicon 加载失败时回落到首字母块
 // 8. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 9 条）
@@ -459,16 +459,17 @@
     });
   }
 
-  // 全文抓取：POST 必须带 Content-Type: application/json（无 body 也一样传 {}），
+  // 打开文章后自动抓全文：POST 必须带 Content-Type: application/json（无 body 也传 {}），
   // 否则 csrfGuard 直接 403 csrf_content_type（见 internal/server/middleware.go）。
   //
   // 失败一个字都不动：源给的摘要必须继续可读（PLAN §2 #8「失败回落到原始摘要」）。
   //
-  // silent 是给「自动展开」用的：那条路径每打开一篇就跑一次，成功与失败都提示
-  // 会变成连篇打扰，所以静默模式只在 console 里留痕。手动点按钮仍走原来的提示。
-  function fetchContent(button, silent) {
+  // 工具条上的「抓取全文」按钮已删：自动展开是固定行为，手动按钮只是重复入口。
+  // 这是唯一触发路径，每打开一篇就可能跑一次，所以成功与失败都不弹 toast，
+  // 失败只在 console 留痕。
+  function fetchContent() {
     var id = articleID();
-    if (!id || !button) return Promise.resolve();
+    if (!id) return Promise.resolve();
 
     // 抓取期间用户可能已经点开另一篇：那时 reader 里换成了别人的 DOM，
     // 把这一篇的正文插进去就等于给新文章贴旧内容。所有回写前都要核对 id。
@@ -476,36 +477,21 @@
       return articleID() === String(id);
     }
 
-    button.disabled = true;
     return apiJSON("POST", "/api/entries/" + encodeURIComponent(id) + "/fetch-content", {})
       .then(function (data) {
         if (!stillCurrent()) return;
 
         var content = data && typeof data.content === "string" ? data.content : "";
         if (content) replaceArticleBody(content);
-
-        button.classList.add("is-on");
-        button.setAttribute("aria-disabled", "true");
-        button.setAttribute("title", "已抓取全文");
-        setLabel(button, "已抓取全文");
         // 抓到了就不再自动触发：数据属性是前端判断依据，删掉它比留一个 true 更明确。
         var article = articleEl();
         if (article) article.removeAttribute("data-auto-fulltext");
-        // disabled 保持为真：抓过的文章再点一次只会白跑一趟。
-        if (!silent) toast(data && data.cached ? "使用已缓存的全文" : "已抓取全文");
       })
       .catch(function (err) {
-        if (!stillCurrent()) return;
-        // 静默模式失败也不弹提示：摘要还在，用户没有损失，不需要为后台行为分心。
-        if (silent) {
-          if (window.console && window.console.warn) {
-            window.console.warn("自动展开全文失败：", err && err.message ? err.message : err);
-          }
-          button.disabled = false;
-          return;
+        // 失败也不弹提示：摘要还在，用户没有损失，不需要为后台行为分心。
+        if (window.console && window.console.warn) {
+          window.console.warn("自动展开全文失败：", err && err.message ? err.message : err);
         }
-        button.disabled = false;
-        toast(err.message || "抓取全文失败");
       });
   }
 
@@ -539,20 +525,15 @@
   // 换文章后调用一次。服务端已经判定过「这篇值不值得抓」（needsAutoFullText：
   // 没有缓存正文、有 http(s) 原文地址、摘要短或写着「阅读全文」），这里只按它给的
   // 数据属性走，不重复判断一遍摘要长短 —— 判定逻辑只该有一份。
-  //
-  // 按钮 disabled 时要跳过：那表示这篇已经有正文了（模板按 Entry.Content 禁用）。
+  // 已有缓存正文的文章服务端不会标 data-auto-fulltext（needsAutoFullText 先看 Content）。
   function armAutoFullText() {
     var article = articleEl();
-    var id = articleID();
-    if (!article || !id) return;
+    if (!article || !articleID()) return;
     if (article.getAttribute("data-auto-fulltext") !== "1") return;
 
-    var button = article.querySelector('[data-action="fetch-content"]');
-    if (!button || button.disabled) return;
-
-    // 静默模式：成功不弹「已抓取全文」，失败只在 console 留痕。
-    // 否则每打开一篇带导语的文章都要弹一次，正读着正文时非常吵。
-    fetchContent(button, true);
+    // 成功不弹提示、失败只在 console 留痕：否则每打开一篇带导语的文章
+    // 都要弹一次，正读着正文时非常吵。
+    fetchContent();
   }
 
   /* ---------- 左栏 favicon 回落 ---------- */
@@ -696,9 +677,6 @@
         break;
       case "toggle-star":
         toggleStar();
-        break;
-      case "fetch-content":
-        fetchContent(trigger);
         break;
       // 图片开关：只改当前这一篇（默认行为来自设置页的无图模式）。
       case "toggle-images":

@@ -57,8 +57,8 @@ glance whether this fits.
 - The article toolbar has an image toggle: it overrides the setting for the current article only,
   never writes settings or the database, and resets when you switch articles
 - Full-text extraction: opening an article fetches and caches its body automatically (fixed
-  behavior, no toggle); on failure the original summary is kept and the button stays available
-  for a manual retry
+  behavior, no toggle); on failure the original summary is kept (there is no manual retry
+  button in the toolbar)
 
 **Read state**
 
@@ -108,7 +108,7 @@ list then article — and the "List" button at the top-left of the article goes 
 | --- | --- | --- |
 | Left sidebar | Brand "竹简", refresh all, settings gear; navigation: All / Unread / Starred; feed list (favicon + unread count) | Click a feed to filter by it; right-click a feed → "mark all as read" |
 | Middle stream | Current view title and total count; article list (unread bold, thumbnail preview on the right when available) | Click to open; scroll to load more; right-click the list → "refresh" |
-| Right reader | Article title, source, time, toolbar, body | Toolbar: read / star / fetch full text / image toggle / original |
+| Right reader | Article title, source, time, toolbar, body | Toolbar: read / star / image toggle / original |
 
 That is the whole site — just these addresses:
 
