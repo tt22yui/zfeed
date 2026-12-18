@@ -24,6 +24,7 @@
 Thumbs.db
 .workbuddy/
 .workbuddy-ai/
+*.miora
 
 # 临时文件
 *.log
