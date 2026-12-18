@@ -4,6 +4,14 @@
 
 A minimalist, single-container, self-hosted RSS reader. Built for exactly one person.
 
+## Screenshots
+
+| Reading · light | Reading · dark |
+| --- | --- |
+| ![Three-column reader UI (light)](docs/screenshots/reader-light.png) | ![Three-column reader UI (dark)](docs/screenshots/reader-dark.png) |
+| **Settings page** | **Narrow screens · list → article** |
+| ![Settings page](docs/screenshots/settings.png) | ![Two-screen narrow layout](docs/screenshots/mobile.png) |
+
 ## What it is / what it is not
 
 One person, on a LAN, no multi-user. The backend is a single Go binary plus SQLite; the
@@ -101,14 +109,10 @@ glance whether this fits.
 
 ## Page map
 
+![UI map: sidebar (navigation and feeds), stream (article list), reader (article), plus the toolbar, settings gear and column splitters](docs/screenshots/ui-map.en.png)
+
 Wide screens (≥900px) show three columns with draggable dividers; narrow screens (<900px) collapse to two panes —
 list then article — and the "List" button at the top-left of the article goes back.
-
-| Area | What is there | What you can do |
-| --- | --- | --- |
-| Left sidebar | Brand "竹简", refresh all, settings gear; navigation: All / Unread / Starred; feed list (favicon + unread count) | Click a feed to filter by it; right-click a feed → "mark all as read" |
-| Middle stream | Current view title and total count; article list (unread bold, thumbnail preview on the right when available) | Click to open; scroll to load more; right-click the list → "refresh" |
-| Right reader | Article title, source, time, toolbar, body | Toolbar: read / star / image toggle / original |
 
 That is the whole site — just these addresses:
 
