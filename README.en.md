@@ -99,6 +99,42 @@ glance whether this fits.
 - No login, no token, no access gate at all — open a browser and it works, which also means
   anyone on the same Wi-Fi can read it
 
+## Page map
+
+Wide screens (≥900px) always show three columns; narrow screens (<900px) collapse to two panes —
+list then article — and the "List" button at the top-left of the article goes back.
+
+| Area | What is there | What you can do |
+| --- | --- | --- |
+| Left sidebar | Brand "竹简", refresh all, settings gear; navigation: All / Unread / Starred; feed list (favicon + unread count) | Click a feed to filter by it; right-click a feed → "mark all as read" |
+| Middle stream | Current view title and total count; article list (unread bold, thumbnail preview on the right when available) | Click to open; scroll to load more; right-click the list → "refresh" |
+| Right reader | Article title, source, time, toolbar, body | Toolbar: read / star / fetch full text / image toggle / original |
+
+That is the whole site — just these addresses:
+
+| Path | Page |
+| --- | --- |
+| `/` | Main reader: all articles |
+| `/?view=unread` | Unread articles |
+| `/?feedId=<id>` | Articles of a single feed |
+| `/starred` | Starred articles |
+| `/settings` | Settings page (single-column panels, see below) |
+| `/healthz` | Health check, returns 200 when healthy |
+
+The settings page has seven panels, top to bottom:
+
+| Panel | Anchor | Contents |
+| --- | --- | --- |
+| Add feed | `#add-feed` | Paste a site homepage or feed URL and click "Add" |
+| Feeds | `#feeds-panel` | Table: title, URL, interval, limit, status, delete |
+| Keyword filter | `#keywords` | Add/remove keyword chips; matches are never stored |
+| Reading | — | No-image mode (this browser only) |
+| Appearance | — | Light / dark / follow system (this browser only) |
+| Storage | `#storage` | Database path, counts, clear all non-starred articles |
+| Import / export | `#opml` | Export OPML, choose a file to import OPML |
+
+The footer shows the current version.
+
 ## Quick start
 
 ### Option 1: build locally (works today)
