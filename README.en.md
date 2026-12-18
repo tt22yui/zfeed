@@ -44,7 +44,7 @@ glance whether this fits.
 
 **Article list and reading**
 
-- Wide screens (≥900px) get three columns — navigation and feeds / article list / article.
+- Wide screens (≥900px) get three columns — navigation and feeds / article list / article — and the vertical lines between columns can be dragged to resize them (double-click resets to defaults).
   Narrow screens (<900px) get two panes: list and article
 - Sorted by publish time, newest first, unread in bold
 - The list uses cursor-based "load more", not page numbers. Right-clicking the list refreshes it
@@ -101,7 +101,7 @@ glance whether this fits.
 
 ## Page map
 
-Wide screens (≥900px) always show three columns; narrow screens (<900px) collapse to two panes —
+Wide screens (≥900px) show three columns with draggable dividers; narrow screens (<900px) collapse to two panes —
 list then article — and the "List" button at the top-left of the article goes back.
 
 | Area | What is there | What you can do |

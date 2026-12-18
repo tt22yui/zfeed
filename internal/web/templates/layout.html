@@ -25,6 +25,14 @@
     {{template "sidebar" .}}
   </aside>
 
+  {{/* 两条分栏竖线：本身是 1px 的 grid 轨道，两侧各 5px 的透明命中区（app.css 的
+       .splitter::before）供拖拽。role=separator + tabindex 让键盘也能左右方向键调宽；
+       aria-valuemin/max 与 theme.js 的 SIDEBAR_MIN/MAX、STREAM_MIN/MAX 保持一致，
+       aria-valuenow 由 app.js 按当前宽度回填。窄屏（<900px）由 CSS 隐藏。 */}}
+  <div class="splitter" role="separator" aria-orientation="vertical" aria-label="调整左栏宽度"
+       aria-valuemin="200" aria-valuemax="420" aria-valuenow="240" tabindex="0" title="拖动调整宽度，双击恢复默认"
+       data-resizer="sidebar"></div>
+
   <main class="stream">
     <header class="stream-head">
       <button class="icon-btn only-narrow" type="button" data-action="toggle-sidebar" aria-label="打开导航">
@@ -37,6 +45,10 @@
     </header>
     {{template "content" .}}
   </main>
+
+  <div class="splitter" role="separator" aria-orientation="vertical" aria-label="调整文章列表宽度"
+       aria-valuemin="260" aria-valuemax="640" aria-valuenow="380" tabindex="0" title="拖动调整宽度，双击恢复默认"
+       data-resizer="stream"></div>
 
   <section class="reader" id="reader">
     {{template "reader" .}}

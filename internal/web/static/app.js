@@ -10,6 +10,7 @@
 // 7. 左栏 favicon 加载失败时回落到首字母块
 // 8. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 9 条）
 // 9. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
+// 10. 三栏分栏线：左右拖拽 / 方向键调宽，双击恢复默认（宽度的存取在 theme.js 的 zfeedLayout）
 //
 // 「添加订阅」不在本文件里：那条流程已经搬进设置页（static/settings.js），
 // 左栏顶上的「+」换成了设置图标。
@@ -858,9 +859,122 @@
     }
   });
 
+  /* ---------- 三栏分栏拖拽 ---------- */
+
+  // 宽度计算、上下限、localStorage 读写全在 theme.js 的 window.zfeedLayout 里：
+  // 那份逻辑必须在 <head> 同步执行才能避免刷新时先闪一帧默认宽度，这里只负责
+  // 指针 / 键盘交互，不复制第二份夹取规则。
+  function initResizers() {
+    var layout = window.zfeedLayout;
+    var handles = document.querySelectorAll(".splitter[data-resizer]");
+    if (!layout || !handles.length) return;
+
+    var i;
+    for (i = 0; i < handles.length; i++) {
+      bindResizer(handles[i], layout, syncResizers);
+    }
+    syncResizers();
+    // theme.js 的 resize 监听先注册（<head> 先跑），这里排在它后面，
+    // 读到的已经是按新视口夹过的宽度；这里只负责把 aria-valuenow 对齐。
+    window.addEventListener("resize", syncResizers);
+
+    function syncResizers() {
+      var w = layout.get();
+      for (var j = 0; j < handles.length; j++) {
+        var handle = handles[j];
+        var which = handle.getAttribute("data-resizer");
+        var value = Math.round(which === "sidebar" ? w.sidebar : w.stream);
+        handle.setAttribute("aria-valuenow", String(value));
+      }
+    }
+  }
+
+  function bindResizer(handle, layout, syncResizers) {
+    var which = handle.getAttribute("data-resizer");
+    var drag = null;
+
+    function widthOf(w) {
+      return which === "sidebar" ? w.sidebar : w.stream;
+    }
+
+    // 按「拖动的是哪一条线」把新宽度放回语义位置：左线改 sidebar，右线改 stream。
+    function applyWidth(next, other, persist) {
+      if (which === "sidebar") return layout.set(next, other, persist);
+      return layout.set(other, next, persist);
+    }
+
+    function onPointerMove(event) {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      var delta = event.clientX - drag.startX;
+      if (delta !== 0) drag.moved = true;
+      applyWidth(drag.startWidth + delta, drag.otherWidth, false);
+      syncResizers();
+    }
+
+    function finishDrag(event) {
+      if (!drag) return;
+      if (event && event.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+      var pointerId = drag.pointerId;
+      var moved = drag.moved;
+      drag = null;
+      handle.classList.remove("is-dragging");
+      body.classList.remove("is-resizing");
+      if (handle.releasePointerCapture && handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
+        handle.releasePointerCapture(pointerId);
+      }
+      // 拖拽过程中不写 localStorage，松手才落盘当前（已夹过的）宽度；
+      // 只是点了一下没拖动就不必写。
+      if (moved) {
+        var w = layout.get();
+        layout.set(w.sidebar, w.stream, true);
+      }
+      syncResizers();
+    }
+
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== undefined && event.button !== 0) return;
+      var w = layout.get();
+      drag = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startWidth: widthOf(w),
+        otherWidth: which === "sidebar" ? w.stream : w.sidebar,
+        moved: false
+      };
+      handle.classList.add("is-dragging");
+      body.classList.add("is-resizing");
+      if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", onPointerMove);
+    handle.addEventListener("pointerup", function (event) {
+      onPointerMove(event);
+      finishDrag(event);
+    });
+    handle.addEventListener("pointercancel", finishDrag);
+    handle.addEventListener("lostpointercapture", finishDrag);
+
+    // 双击恢复两栏默认宽度（240 / 380）。
+    handle.addEventListener("dblclick", function () {
+      layout.reset(true);
+      syncResizers();
+    });
+
+    // 键盘：左右方向键每次 16px，按住 Shift 每次 48px；与拖拽走同一套上下限。
+    handle.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      var step = event.shiftKey ? 48 : 16;
+      var dir = event.key === "ArrowRight" ? 1 : -1;
+      var w = layout.get();
+      applyWidth(widthOf(w) + dir * step, which === "sidebar" ? w.stream : w.sidebar, true);
+      syncResizers();
+      event.preventDefault();
+    });
+  }
+
   /* ---------- 启动 ---------- */
 
   syncStreamState();
+  initResizers();
   watchSentinel();
   // 未读数每 60s 轮询一次，不上 SSE / WebSocket（PLAN §6）。
   setInterval(refreshSidebar, 60000);

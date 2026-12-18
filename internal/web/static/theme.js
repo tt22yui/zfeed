@@ -12,13 +12,14 @@
 // 单用户本地应用，主题是「这台设备」的偏好，跨设备不一致可以接受，
 // 也为它单开一张表 / 一个接口不划算。
 //
-// 本文件做四件事，且**不依赖 DOM 结构**（模板里只需一个 data-theme 属性）：
+// 本文件做五件事，且**不依赖 DOM 结构**（模板里只需一个 data-theme 属性）：
 //   1. 解析三档 → 算成 light / dark
 //   2. 写到 <html data-theme> + style.color-scheme + meta[theme-color]
 //   3. 模式为 system 时监听系统切换
 //   4. 「无图模式」：按 localStorage 给 <html> 加 / 去 no-images（同样必须首帧生效）
+//   5. 三栏宽度：把 localStorage 里存过的左栏 / 中栏宽度写回 CSS 变量（同样必须首帧生效）
 //
-// 主题与无图是两个互不相干的浏览器偏好，共用这个文件只是因为它们都需要
+// 主题、无图与分栏宽度是互不相干的浏览器偏好，共用这个文件只是因为它们都需要
 // 「在 <head> 同步执行」这一条硬约束——多一个同步请求不值得，合并代价最小。
 (function () {
   "use strict";
@@ -137,6 +138,119 @@
     }
   };
 
+  /* ---------- 三栏宽度（可拖拽分栏，app.js 负责拖拽交互） ---------- */
+
+  // 为什么与主题一样放在这里、在 <head> 同步执行：
+  //   存过宽度的人刷新页面时，若等 app.js（defer）再套用，会先按默认 240/380
+  //   画一帧再跳到上次的宽度。和主题的「先白后黑」是同一类问题。
+  //
+  // 存储：localStorage["zfeed.layout"] = {"sidebar":240,"stream":380}
+  //   只记「这台设备」的偏好，与主题同一条理由：不为它开表 / 接口。
+  //
+  // 上下限与 app.css 的 grid 轨道、模板里分隔线的 aria-valuemin/max 保持一致：
+  //   左栏 200–420、中栏 260–640、右栏始终至少留 260。
+  var LAYOUT_KEY = "zfeed.layout";
+  var LAYOUT_DEFAULT = { sidebar: 240, stream: 380 };
+  var SIDEBAR_MIN = 200;
+  var SIDEBAR_MAX = 420;
+  var STREAM_MIN = 260;
+  var STREAM_MAX = 640;
+  var READER_MIN = 260;
+  var DIVIDERS_W = 2; // 两条 1px 分隔线（app.css 的 grid 轨道）
+  var WIDE_MIN = 900; // 与 app.css 的 @media (max-width: 899px) 对齐
+
+  function clampWidth(n, min, max) {
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function readLayout() {
+    var fallback = { sidebar: LAYOUT_DEFAULT.sidebar, stream: LAYOUT_DEFAULT.stream };
+    try {
+      var raw = window.localStorage.getItem(LAYOUT_KEY);
+      if (!raw) return fallback;
+      var parsed = JSON.parse(raw);
+      var sidebar = Number(parsed && parsed.sidebar);
+      var stream = Number(parsed && parsed.stream);
+      return {
+        sidebar: isFinite(sidebar) && sidebar > 0 ? Math.round(sidebar) : fallback.sidebar,
+        stream: isFinite(stream) && stream > 0 ? Math.round(stream) : fallback.stream
+      };
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  // 把偏好宽度收进当前视口能放下的范围。左 / 中先各自夹到上下限，
+  // 两者之和再超过可用宽度时，先保中栏的最小宽度再压左栏 ——
+  // 与拖拽时「另一侧不能被我挤没」是同一条规则。
+  // 窄屏（<900px）是单栏布局，变量不参与排版，不按可用宽度夹取。
+  function fitLayout(pref) {
+    var sidebar = clampWidth(pref.sidebar, SIDEBAR_MIN, SIDEBAR_MAX);
+    var stream = clampWidth(pref.stream, STREAM_MIN, STREAM_MAX);
+    var vw = (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 0;
+    if (vw < WIDE_MIN) return { sidebar: sidebar, stream: stream };
+
+    var room = vw - DIVIDERS_W - READER_MIN;
+    if (sidebar + stream > room) {
+      stream = Math.max(STREAM_MIN, room - sidebar);
+      sidebar = Math.max(SIDEBAR_MIN, room - stream);
+    }
+    return { sidebar: sidebar, stream: stream };
+  }
+
+  var savedLayout = readLayout();
+  var currentLayout = fitLayout(savedLayout);
+
+  function applyLayout(layout) {
+    var root = document.documentElement;
+    root.style.setProperty("--sidebar-w", layout.sidebar + "px");
+    root.style.setProperty("--stream-w", layout.stream + "px");
+  }
+
+  function writeLayout(layout) {
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+    } catch (e) {
+      /* 存不下也照样把这一屏摆对 */
+    }
+  }
+
+  // 给 app.js 的接口：get 取当前生效宽度（已按视口夹过），set 写入并立刻套用。
+  // persist 只在拖拽结束 / 方向键 / 双击复位时为 true：
+  // pointermove 每一帧都写 localStorage 没有意义。
+  window.zfeedLayout = {
+    get: function () {
+      return { sidebar: currentLayout.sidebar, stream: currentLayout.stream };
+    },
+    set: function (sidebar, stream, persist) {
+      var sb = Number(sidebar);
+      var st = Number(stream);
+      savedLayout = {
+        sidebar: isFinite(sb) && sb > 0 ? Math.round(sb) : LAYOUT_DEFAULT.sidebar,
+        stream: isFinite(st) && st > 0 ? Math.round(st) : LAYOUT_DEFAULT.stream
+      };
+      currentLayout = fitLayout(savedLayout);
+      applyLayout(currentLayout);
+      if (persist) writeLayout(currentLayout);
+      return { sidebar: currentLayout.sidebar, stream: currentLayout.stream };
+    },
+    reset: function (persist) {
+      savedLayout = { sidebar: LAYOUT_DEFAULT.sidebar, stream: LAYOUT_DEFAULT.stream };
+      currentLayout = fitLayout(savedLayout);
+      applyLayout(currentLayout);
+      if (persist) writeLayout(currentLayout);
+      return { sidebar: currentLayout.sidebar, stream: currentLayout.stream };
+    }
+  };
+
+  // 窗口变宽 / 变窄 / 跨过 900px 断点时重新夹取并套用；
+  // 只更新这一屏，不改写存储里的偏好（从大屏缩到小屏再放大，仍回到原来宽度）。
+  window.addEventListener("resize", function () {
+    currentLayout = fitLayout(savedLayout);
+    applyLayout(currentLayout);
+  });
+
+  applyLayout(currentLayout);
   applyNoImages();
   apply();
 })();
