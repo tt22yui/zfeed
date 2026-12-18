@@ -13,8 +13,11 @@
      不会先白后黑。不能写成内联 <script>——CSP 是 script-src 'self'，内联会被拒，
      详见 static/theme.js 顶部注释。 */}}
 <script src="/static/theme.js"></script>
+{{/* PNG 图标排在 SVG 前面：部分 NAS 面板（极空间 Docker 项目图标）只认 PNG/ICO
+     的 favicon，SVG 会被忽略；能读 SVG 的浏览器仍会取后面的 svg 那条。 */}}
+<link rel="icon" type="image/png" sizes="64x64" href="/static/favicon.png">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/static/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>

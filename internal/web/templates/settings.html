@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>设置 · 竹简</title>
 <meta name="theme-color" content="#faf9f6">
-{{/* apple-touch-icon 与 favicon 指向同一个 SVG：iOS 不接受 SVG 作为 touch icon，
-     会在主屏上留一个白方块。这是已知取舍，不额外维护一份 PNG —— 自用场景里
-     把网页「添加到主屏幕」不是主路径。 */}}
+{{/* 与 layout.html 留同一组图标：PNG 排前面给只认位图的客户端（极空间 Docker
+     项目图标、iOS 主屏），SVG 留给支持它的浏览器。 */}}
+<link rel="icon" type="image/png" sizes="64x64" href="/static/favicon.png">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/static/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
 {{/* 与 layout.html 同一套：主题脚本先跑，样式表后到，避免首帧白闪。
      不能内联，CSP 是 script-src 'self'。 */}}
 <script src="/static/theme.js"></script>

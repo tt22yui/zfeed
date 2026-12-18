@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /starred", s.handleStarred)
 	mux.HandleFunc("GET /settings", s.handleSettings)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /favicon.ico", s.handleFaviconICO)
 	mux.Handle("GET /static/", s.handleStatic())
 
 	// 片段（返回 HTML）
@@ -169,6 +170,22 @@ func (s *Server) handleStatic() http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		s.static.ServeHTTP(w, r)
 	})
+}
+
+// handleFaviconICO 在站点根吐出 favicon.ico。
+//
+// 静态目录挂在 /static/ 下，按惯例直接请求 /favicon.ico 的客户端（浏览器、
+// 书签爬虫、极空间 Docker 面板抓项目图标）会拿到 404，只剩 SVG 的 <link> 可用。
+// 极空间只认位图 favicon，所以根路径必须有一份 ICO。
+func (s *Server) handleFaviconICO(w http.ResponseWriter, r *http.Request) {
+	data, err := web.FS.ReadFile("static/favicon.ico")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
 
 // render 先渲染到缓冲区，模板出错时还能干净地返回 500。

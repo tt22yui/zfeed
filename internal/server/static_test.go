@@ -55,3 +55,35 @@ func TestStaticFaviconServedAsSVG(t *testing.T) {
 		t.Fatalf("根元素应为 svg，实际 %q", doc.XMLName.Local)
 	}
 }
+
+// TestFaviconPNGAndICO 钉住位图 favicon 链路：/static/favicon.png、/static/apple-touch-icon.png
+// 能被 embed 取到，且站点根的 /favicon.ico 不是 404。
+//
+// 极空间 Docker 面板只按位图 favicon 给项目配图标，SVG-only 会回落到默认方块图标。
+func TestFaviconPNGAndICO(t *testing.T) {
+	srv, _ := newSettingsTestServer(t)
+
+	cases := []struct {
+		path string
+		want string
+		head []byte
+	}{
+		{"/static/favicon.png", "image/png", []byte("\x89PNG\r\n\x1a\n")},
+		{"/static/apple-touch-icon.png", "image/png", []byte("\x89PNG\r\n\x1a\n")},
+		{"/favicon.ico", "image/", []byte{0x00, 0x00, 0x01, 0x00}},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s 应 200，实际 %d", c.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, c.want) {
+			t.Fatalf("%s 的 Content-Type 应含 %s，实际 %q", c.path, c.want, ct)
+		}
+		body := rec.Body.Bytes()
+		if len(body) < len(c.head) || string(body[:len(c.head)]) != string(c.head) {
+			t.Fatalf("%s 的文件头不对，可能不是合法图标（前 %d 字节不匹配）", c.path, len(c.head))
+		}
+	}
+}
