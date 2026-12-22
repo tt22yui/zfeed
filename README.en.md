@@ -54,7 +54,8 @@ glance whether this fits.
 
 - Wide screens (≥900px) get three columns — navigation and feeds / article list / article — and the vertical lines between columns can be dragged to resize them (double-click resets to defaults).
   Narrow screens (<900px) get two panes: list and article
-- Sorted by publish time, newest first, unread in bold
+- Sorted by publish time, newest first; rows are separated by 1px hairline rules, unread items
+  are shown in bold ink with no left colour bar, and the title turns accent-coloured on hover
 - The list uses cursor-based "load more", not page numbers. Right-clicking the list refreshes it
   in place (first page only, active filter untouched)
 - Articles that have a thumbnail show a preview on the right of the list row (fixed 84px wide,
