@@ -18,7 +18,7 @@ var themePaletteVars = []string{
 	"--ink", "--ink-2", "--ink-3", "--rule",
 	"--accent", "--accent-soft", "--on-accent",
 	"--inv-bg", "--inv-ink", "--danger",
-	"--accent-bar", "--accent-line", "--ring",
+	"--accent-line", "--ring",
 	"--backdrop", "--scrim", "--shadow-sheet",
 	"--tone-0-bg", "--tone-0-ink",
 	"--tone-1-bg", "--tone-1-ink",

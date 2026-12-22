@@ -3,7 +3,8 @@
  * 视觉约定（见 PLAN §3）：
  * 1. 三栏之间用 1px 细线分隔，细线本身可左右拖拽调宽（窄屏不显示）
  * 2. 层级只靠一档灰阶，不堆边框与阴影
- * 3. 文章列表没有整行 hover 底色，只有左侧 2px 强调色条
+ * 3. 文章列表没有整行 hover 底色，也不挂未读色条：条目间 1px 细横线分隔，
+ *    未读只靠标题加粗 + 墨色，悬停时标题转强调色
  * 4. 标题与正文用衬线，界面文字用无衬线
  * 5. 图标统一 1.5px 线性
  *
@@ -39,7 +40,6 @@
   --inv-ink: #f7f6f2;
 
   --danger: #6d4a44; /* 删除这类不可撤销操作唯一的提示色 */
-  --accent-bar: rgba(77, 97, 70, 0.42);
   --accent-line: rgba(77, 97, 70, 0.28);
   --ring: rgba(77, 97, 70, 0.12);
   --backdrop: rgba(20, 20, 18, 0.26);
@@ -94,7 +94,6 @@ html[data-theme="dark"] {
   --inv-ink: #141413;
 
   --danger: #d99f96;
-  --accent-bar: rgba(143, 172, 127, 0.5);
   --accent-line: rgba(143, 172, 127, 0.38);
   --ring: rgba(143, 172, 127, 0.22);
   --backdrop: rgba(0, 0, 0, 0.62);
@@ -937,7 +936,9 @@ html.no-images .article.images-force-show .article-body img {
 
 /* ---------- 中栏：文章列表 ---------- */
 
-/* 视觉硬要求（PLAN §3）：整行没有 hover 底色，只有左侧 2px 色条会变色。 */
+/* 视觉硬要求（PLAN §3）：整行没有 hover 底色；相邻条目用 1px 细横线分隔，
+   未读只靠标题加粗 + 墨色，悬停反馈是标题转强调色。
+   没有竖色条、没有条目底色 —— 列表项只由文字、缩略图与横线组成。 */
 
 .items {
   list-style: none;
@@ -949,32 +950,16 @@ html.no-images .article.images-force-show .article-body img {
   position: relative;
 }
 
+/* 横线画在 .item 上：宽度与中栏内容区一致，左右与栏目标题对齐（.stream 已留 10px） */
+.item + .item {
+  border-top: 1px solid var(--rule);
+}
+
 .item-hit {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px 10px 12px 14px;
-  border-radius: 8px;
-}
-
-.item::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 13px;
-  bottom: 13px;
-  width: 2px;
-  border-radius: 2px;
-  background: transparent;
-  transition: background-color 0.14s ease;
-}
-
-.item.is-unread::before {
-  background: var(--accent-bar);
-}
-
-.item:hover::before {
-  background: var(--accent);
+  padding: 13px 8px;
 }
 
 .item-body {
@@ -993,11 +978,18 @@ html.no-images .article.images-force-show .article-body img {
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--ink-2);
+  transition: color 0.14s ease;
 }
 
 .item.is-unread .item-title {
   color: var(--ink);
   font-weight: 600;
+}
+
+/* 悬停只给标题一点强调色，不做整行底色（视觉约定 2 / PLAN §3 第 3 条）。
+   放在未读规则之后：两者优先级相同，靠顺序让未读标题悬停时也转强调色。 */
+.item:hover .item-title {
+  color: var(--accent);
 }
 
 .item-meta {
