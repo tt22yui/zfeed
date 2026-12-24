@@ -35,9 +35,12 @@
   --accent-soft: #eceee8;
   --on-accent: #fdfcfa; /* 压在强调色底上的字 */
 
-  /* 反色条（toast）：浅色下墨底纸字，深色下自动翻过来 */
-  --inv-bg: #1b1b19;
-  --inv-ink: #f7f6f2;
+  /* toast 浮层：两端都不反色，就是各主题自己的浮层面板。
+     浅色是纸面上的白浮层（比 --bg 亮一档），靠 --rule 边与短投影立住。 */
+  --toast-bg: #fff;
+  --toast-ink: #1b1b19;
+  --toast-line: #e6e4dc;
+  --toast-shadow: 0 12px 28px -16px rgba(20, 20, 18, 0.32);
 
   --danger: #6d4a44; /* 删除这类不可撤销操作唯一的提示色 */
   --accent-line: rgba(77, 97, 70, 0.28);
@@ -90,8 +93,11 @@ html[data-theme="dark"] {
   /* 亮绿底上必须压深字：纸白字压在 #8fac7f 上只有 2.2:1，读不出来。 */
   --on-accent: #12140f;
 
-  --inv-bg: #e8e6df;
-  --inv-ink: #141413;
+  /* toast 浮层：深色下不再翻白，用比 --bg 亮一档的 --bg-raised + --rule 边 */
+  --toast-bg: #1e1e1b;
+  --toast-ink: #e8e6df;
+  --toast-line: #32322e;
+  --toast-shadow: 0 12px 28px -16px rgba(0, 0, 0, 0.7);
 
   --danger: #d99f96;
   --accent-line: rgba(143, 172, 127, 0.38);
@@ -621,11 +627,15 @@ dialog::backdrop {
   pointer-events: none;
 }
 
+/* 方形圆角 10px（原先 999px 全圆角是页面上最后一颗胶囊，与 8px 为主的
+   按钮 / 输入框语汇不一致）。内边距横向收到 14px，方角后不再显得松散。 */
 .toast {
-  padding: 9px 16px;
-  border-radius: 999px;
-  background: var(--inv-bg);
-  color: var(--inv-ink);
+  padding: 10px 14px;
+  border: 1px solid var(--toast-line);
+  border-radius: 10px;
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  box-shadow: var(--toast-shadow);
   font-size: 13px;
   opacity: 0;
   transform: translateY(6px);
