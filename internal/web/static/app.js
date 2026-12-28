@@ -9,8 +9,10 @@
 // 6. 打开「只给了摘要」的文章时自动抓一次全文（固定行为，没有开关）
 // 7. 左栏 favicon 加载失败时回落到首字母块
 // 8. 左栏「全部已读」：按源（唯一入口是右键菜单，见第 9 条）
-// 9. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 刷新当前列表
+// 9. 右键菜单：左栏订阅源 → 全部标为已读；中间栏列表 → 屏蔽关键词 / 刷新当前列表
 // 10. 三栏分栏线：左右拖拽 / 方向键调宽，双击恢复默认（宽度的存取在 theme.js 的 zfeedLayout）
+// 11. 右键「屏蔽关键词」对话框：服务端把标题拆成候选词，选中的词追加进
+//     全局关键字过滤（与设置页「关键字过滤」同一份，POST /api/settings/keywords）
 //
 // 「添加订阅」不在本文件里：那条流程已经搬进设置页（static/settings.js），
 // 左栏顶上的「+」换成了设置图标。
@@ -699,6 +701,13 @@
           );
         }
         break;
+      // 中间栏列表的右键「屏蔽关键词」：把右键的那篇文章 id 交给对话框。
+      // 先取出 id 再 hideCtxMenu（它会清掉 listCtxEntryID）。
+      case "ctx-block-keyword":
+        var blockID = listCtxEntryID;
+        hideCtxMenu();
+        if (blockID > 0) openBlockKeywordDialog(blockID);
+        break;
       // 中间栏列表的右键「刷新」：直接复用 refreshList()，没有第二份请求逻辑。
       // 成功不给 toast —— 列表整块重渲染本身就是反馈（真没变化时也说明就是最新）；
       // 失败由 refreshList 内部统一 toast("刷新列表失败")，这里不重复提示。
@@ -737,15 +746,30 @@
   // 两个菜单共用这一段取舍。
   var feedMenu = document.getElementById("feed-ctx-menu");
   var listMenu = document.getElementById("list-ctx-menu");
+  var listBlockBtn = listMenu ? listMenu.querySelector('[data-action="ctx-block-keyword"]') : null;
 
   // 左栏菜单当前指向的源 id。侧栏重建 DOM 不影响它 —— 它是纯数字，不引用节点。
   var ctxFeedID = 0;
+
+  // 列表菜单当前指向的文章 id（0 = 右键落在列表空白处，没有标题可拆）。
+  var listCtxEntryID = 0;
+
+  // 「屏蔽关键词」只在文章行上可用：空白处没有标题，菜单项置灰并禁用。
+  function syncListBlockItem() {
+    if (!listBlockBtn) return;
+    var hasEntry = listCtxEntryID > 0;
+    listBlockBtn.disabled = !hasEntry;
+    if (hasEntry) listBlockBtn.removeAttribute("title");
+    else listBlockBtn.setAttribute("title", "在文章上右键才有可拆的标题");
+  }
 
   // 两个菜单只有一个会显示，所以一个 hide 管两个：不清干净就会留下幽灵菜单。
   function hideCtxMenu() {
     if (feedMenu) feedMenu.hidden = true;
     if (listMenu) listMenu.hidden = true;
     ctxFeedID = 0;
+    listCtxEntryID = 0;
+    syncListBlockItem();
   }
 
   // 把菜单摆到 (x, y)：只负责定位，不管显隐与「记哪个源」——
@@ -802,9 +826,20 @@
 
     // 中间栏：列出条目、空列表的空白区、滚动条内边距都算 —— 用
     // closest("#entry-list") 而不是 closest("li.item")，列表空的时候右键才有菜单。
+    // 命中文章行时顺手记下它的 entry id（data-entry-id 挂在行内的 .item-hit 上），
+    // 菜单里的「屏蔽关键词」才拿得到要拆的标题；空白处保持 0 → 该项置灰。
     if (target.closest("#entry-list")) {
       event.preventDefault();
+      var row = target.closest("li.item");
+      var entryEl = row ? row.querySelector("[data-entry-id]") : null;
+      var entryID = entryEl ? Number(entryEl.getAttribute("data-entry-id") || "") : 0;
+      // 读歪的 data 属性按「空白处」处理：id 必须是正整数。
+      if (!isFinite(entryID) || entryID <= 0 || Math.floor(entryID) !== entryID) entryID = 0;
+
       showCtxMenu(listMenu, event.clientX, event.clientY);
+      // 放在 showCtxMenu 之后：它内部的 hideCtxMenu 会先清掉 listCtxEntryID。
+      listCtxEntryID = entryID;
+      syncListBlockItem();
       return;
     }
 
@@ -819,6 +854,428 @@
   window.addEventListener("scroll", hideCtxMenu, true);
   window.addEventListener("resize", hideCtxMenu);
 
+  /* ---------- 右键「屏蔽关键词」对话框 ---------- */
+
+  // 流程：右键文章行 →「屏蔽关键词」→ 并行取「这篇标题拆出的候选词」与
+  // 「当前全局屏蔽词」→ 词块（带手输补词）→ 确认后把「现有 + 新选」全量
+  // POST /api/settings/keywords。
+  //
+  // 与设置页的关系：
+  //   - 写接口就是设置页那一条（整份替换语义），所以必须先 GET 当前真值再合并；
+  //     不在前端凭记忆拼列表，也不新增「增量添加」接口（两份真相迟早会漂）。
+  //   - 确认后**不刷新列表**：关键字过滤只拦之后新入库的文章（PLAN §5.7），
+  //     已经看到的文章不会消失，刷新只会打断用户当前的位置。
+  //
+  // 候选词由服务端切（internal/segment，纯 Go 分词）；前端只负责：已屏蔽的标灰、
+  // 去重（与 store.NormalizeKeywords 同规则：ASCII 大小写不敏感、保留原始大小写）、
+  // 提交全量数组并以服务端响应为准。
+  var blockDialog = document.getElementById("block-keyword-dialog");
+  var blockBody = document.getElementById("kw-block-body");
+  var blockCount = document.getElementById("kw-block-count");
+  var blockConfirm = blockDialog ? blockDialog.querySelector('[data-action="confirm-block-keyword"]') : null;
+  var blockCancel = blockDialog ? blockDialog.querySelector('[data-action="cancel-block-keyword"]') : null;
+
+  // 与 internal/store/settings.go 的 MaxKeywordRunes / MaxKeywordCount 一致。
+  // 前端先拦一道只是省一次注定被拒的往返，权威判断仍在服务端。
+  var KEYWORD_MAX_RUNES = 64;
+  var KEYWORD_MAX_COUNT = 200;
+
+  // 打开对话框时的会话状态；关闭（close 事件）即清空。
+  // entryId / title / meta / tokens / keywords 来自接口；selected 是本次勾选的词
+  // （键为小写，值为展示用写法），custom 是手输补进来的标题外词。
+  var blockState = null;
+
+  function blockEl(tag, className) {
+    var node = document.createElement(tag);
+    node.className = className;
+    return node;
+  }
+
+  function blockKeyOf(word) {
+    return String(word).toLowerCase();
+  }
+
+  // 按码点数计长（与 settings.js / 后端 utf8.RuneCountInString 一致）：
+  // String.length 数的是 UTF-16 码元，emoji 会算成 2。
+  function blockRuneCount(text) {
+    return Array.from(String(text)).length;
+  }
+
+  function blockIsExisting(word) {
+    if (!blockState) return false;
+    var key = blockKeyOf(word);
+    for (var i = 0; i < blockState.keywords.length; i++) {
+      if (blockKeyOf(blockState.keywords[i]) === key) return true;
+    }
+    return false;
+  }
+
+  function summarizeBlockWords(words) {
+    if (words.length <= 3) return words.join("、");
+    return words.slice(0, 3).join("、") + " 等 " + words.length + " 个";
+  }
+
+  function closeBlockDialog() {
+    if (!blockDialog) return;
+    if (typeof blockDialog.close === "function") {
+      blockDialog.close();
+    } else {
+      blockDialog.removeAttribute("open");
+      blockState = null;
+    }
+  }
+
+  function openBlockKeywordDialog(entryID) {
+    if (!blockDialog || blockDialog.open) return;
+
+    // 标题上下文里的「来源 · 时间」直接读右键那一行（服务端标题取接口的，更权威）。
+    var item = listItemOf(entryID);
+    var meta = "";
+    if (item) {
+      var sourceEl = item.querySelector(".item-source");
+      var timeEl = item.querySelector("time");
+      var parts = [];
+      if (sourceEl && sourceEl.textContent) parts.push(sourceEl.textContent.trim());
+      if (timeEl && timeEl.textContent) parts.push(timeEl.textContent.trim());
+      meta = parts.join(" · ");
+    }
+
+    blockState = {
+      entryId: entryID,
+      title: "",
+      meta: meta,
+      tokens: [],
+      keywords: [],
+      selected: Object.create(null),
+      custom: [],
+      loaded: false,
+      saving: false
+    };
+
+    // 先开弹窗显示「正在拆分标题…」：首次调用要懒加载分词词典（约 0.4s），
+    // 等请求回来再开弹窗会让点击到界面变化之间空一段，像没点上。
+    blockBody.textContent = "";
+    var loading = blockEl("p", "kw-loading");
+    loading.textContent = "正在拆分标题…";
+    blockBody.appendChild(loading);
+    syncBlockFooter();
+
+    if (typeof blockDialog.showModal === "function") blockDialog.showModal();
+    else blockDialog.setAttribute("open", "");
+
+    var idPath = encodeURIComponent(String(entryID));
+    Promise.all([
+      apiJSON("GET", "/api/entries/" + idPath + "/keywords"),
+      apiJSON("GET", "/api/settings/keywords")
+    ])
+      .then(function (results) {
+        // 期间弹窗被关掉或换了一篇：这次响应作废，不往新会话里写旧数据。
+        if (!blockState || blockState.entryId !== entryID) return;
+
+        var words = results[0] || {};
+        var settings = results[1] || {};
+        blockState.title = typeof words.title === "string" ? words.title : "";
+        blockState.tokens = words.tokens instanceof Array ? words.tokens : [];
+        blockState.keywords = settings.keywords instanceof Array ? settings.keywords : [];
+        blockState.loaded = true;
+        renderBlockBody();
+        syncBlockFooter();
+      })
+      .catch(function (err) {
+        if (!blockState || blockState.entryId !== entryID) return;
+        // 载入失败留在屏幕上只有一个转圈和两颗点不动的按钮：直接关掉并提示。
+        closeBlockDialog();
+        toast(err.message || "读取标题关键词失败");
+      });
+  }
+
+  // 把「当前状态」翻译成底部计数与确认按钮：未选词时确认不可用。
+  function syncBlockFooter() {
+    if (!blockCount || !blockConfirm) return;
+
+    var n = blockState ? Object.keys(blockState.selected).length : 0;
+
+    if (blockState && blockState.saving) {
+      blockCount.textContent = "已选 " + n + " 个词";
+      blockConfirm.disabled = true;
+      blockConfirm.textContent = "保存中…";
+      if (blockCancel) blockCancel.disabled = true;
+      return;
+    }
+
+    blockCount.textContent = n > 0 ? "已选 " + n + " 个词" : "未选择词";
+    blockConfirm.disabled = n === 0 || !blockState || !blockState.loaded;
+    blockConfirm.textContent = n > 0 ? "屏蔽 " + n + " 个词" : "屏蔽关键词";
+    if (blockCancel) blockCancel.disabled = false;
+  }
+
+  // 一颗词块：可点的选项。已在屏蔽词里的词虚线置灰 + 「已屏蔽」标签并禁用。
+  // 全部用 textContent / createElement：候选词来自标题（外部内容），不拼 innerHTML。
+  function buildBlockWord(word, isCustom) {
+    var key = blockKeyOf(word);
+    var existing = !isCustom && blockIsExisting(word);
+    var selected = !!blockState.selected[key];
+
+    var btn = blockEl("button", "kw-word");
+    btn.type = "button";
+
+    if (existing) {
+      btn.classList.add("is-existing");
+      btn.disabled = true;
+      btn.title = "已在屏蔽词中";
+      btn.appendChild(document.createTextNode(word));
+      var tag = blockEl("span", "kw-word-tag");
+      tag.textContent = "已屏蔽";
+      btn.appendChild(tag);
+      return btn;
+    }
+
+    if (selected) btn.classList.add("is-selected");
+    btn.setAttribute("data-block-word", word);
+    btn.setAttribute("data-key", key);
+    btn.setAttribute("aria-pressed", selected ? "true" : "false");
+
+    var tick = blockEl("span", "kw-word-tick");
+    tick.setAttribute("aria-hidden", "true");
+    tick.textContent = "\u2713";
+    btn.appendChild(tick);
+    btn.appendChild(document.createTextNode(word));
+    return btn;
+  }
+
+  function renderBlockBody() {
+    if (!blockBody || !blockState) return;
+    blockBody.textContent = "";
+
+    // 标题上下文：与阅读区同用衬线；带来源 · 时间，确认拆的是哪一篇。
+    var ctx = blockEl("div", "kw-ctx");
+    var titleEl = blockEl("p", "kw-ctx-title");
+    titleEl.textContent = blockState.title || "（无标题）";
+    ctx.appendChild(titleEl);
+    if (blockState.meta) {
+      var metaEl = blockEl("p", "kw-ctx-meta");
+      metaEl.textContent = blockState.meta;
+      ctx.appendChild(metaEl);
+    }
+    blockBody.appendChild(ctx);
+
+    if (!blockState.tokens.length && !blockState.custom.length) {
+      // 空标题 / 纯标点标题：服务端拆不出词，给一句说明；手输行仍在，补词可用。
+      var empty = blockEl("p", "kw-empty-line");
+      empty.textContent = "这个标题没有拆出可选的词，可以在下面手动输入。";
+      blockBody.appendChild(empty);
+    } else {
+      var words = blockEl("div", "kw-words");
+      words.setAttribute("role", "group");
+      words.setAttribute("aria-label", "标题中的词");
+      var i;
+      for (i = 0; i < blockState.tokens.length; i++) {
+        words.appendChild(buildBlockWord(blockState.tokens[i], false));
+      }
+      for (i = 0; i < blockState.custom.length; i++) {
+        words.appendChild(buildBlockWord(blockState.custom[i], true));
+      }
+      blockBody.appendChild(words);
+    }
+
+    // 手输行：补标题里没拆出来的词（比如想屏蔽「MacBook Pro」整段）。
+    // readonly + data-no-autofill 走 autofill.js 的守卫（聚焦时自动放开）。
+    var row = blockEl("div", "kw-manual");
+    var input = document.createElement("input");
+    input.className = "kw-manual-input";
+    input.id = "kw-manual-input";
+    input.type = "text";
+    input.maxLength = KEYWORD_MAX_RUNES;
+    input.placeholder = "也可以输入标题外的词，回车添加";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("autocapitalize", "off");
+    input.setAttribute("autocorrect", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("readonly", "readonly");
+    input.setAttribute("data-no-autofill", "");
+    input.setAttribute("aria-label", "添加标题外的词");
+    input.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      addBlockCustomWord(input.value);
+    });
+    var addBtn = blockEl("button", "btn btn-outline");
+    addBtn.type = "button";
+    addBtn.setAttribute("data-action", "block-word-add");
+    addBtn.textContent = "添加";
+    row.appendChild(input);
+    row.appendChild(addBtn);
+    blockBody.appendChild(row);
+  }
+
+  // 只改已存在节点的 class / aria，不重建 DOM：词块点击后保持焦点位置。
+  function syncBlockSelectionUI() {
+    if (!blockBody) return;
+    var nodes = blockBody.querySelectorAll("[data-block-word]");
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var key = node.getAttribute("data-key") || blockKeyOf(node.getAttribute("data-block-word"));
+      var selected = !!(blockState && blockState.selected[key]);
+      node.classList.toggle("is-selected", selected);
+      node.setAttribute("aria-pressed", selected ? "true" : "false");
+    }
+  }
+
+  function toggleBlockWord(word) {
+    if (!blockState || blockState.saving || !word || blockIsExisting(word)) return;
+    var key = blockKeyOf(word);
+    if (blockState.selected[key]) delete blockState.selected[key];
+    else blockState.selected[key] = word;
+    syncBlockSelectionUI();
+    syncBlockFooter();
+  }
+
+  // 手输一个标题外的词：直接选中并补成临时词块；取消选中后词块还在，可再点回来。
+  function addBlockCustomWord(raw) {
+    if (!blockState || blockState.saving) return;
+
+    var word = String(raw || "").trim();
+    if (!word) return;
+    if (blockRuneCount(word) > KEYWORD_MAX_RUNES) {
+      toast("单个词最长 " + KEYWORD_MAX_RUNES + " 个字");
+      return;
+    }
+    if (blockIsExisting(word)) {
+      toast("「" + word + "」已在屏蔽词中");
+      return;
+    }
+
+    // 与标题词或已补的自定义词同名（忽略大小写）时直接选中它，不重复加词块。
+    var key = blockKeyOf(word);
+    var match = null;
+    var i;
+    for (i = 0; i < blockState.tokens.length; i++) {
+      if (blockKeyOf(blockState.tokens[i]) === key) { match = blockState.tokens[i]; break; }
+    }
+    if (!match) {
+      for (i = 0; i < blockState.custom.length; i++) {
+        if (blockKeyOf(blockState.custom[i]) === key) { match = blockState.custom[i]; break; }
+      }
+    }
+    if (!match) {
+      match = word;
+      blockState.custom.push(word);
+    }
+    blockState.selected[key] = match;
+
+    renderBlockBody();
+    syncBlockFooter();
+    // 补完一个接着补下一个：把焦点还给手输框（重渲染会换掉旧节点）。
+    var input = blockBody ? blockBody.querySelector("#kw-manual-input") : null;
+    if (input) input.focus();
+  }
+
+  function confirmBlockKeywords() {
+    if (!blockState || blockState.saving || !blockState.loaded) return;
+
+    var keys = Object.keys(blockState.selected);
+    if (!keys.length) return;
+
+    // 合并：现有列表原样保留，只追加真正的新词；ASCII 大小写不敏感去重，
+    // 保留用户这次看到的写法（与 store.NormalizeKeywords 同规则）。
+    var existing = Object.create(null);
+    blockState.keywords.forEach(function (k) {
+      existing[blockKeyOf(k)] = true;
+    });
+
+    var additions = [];
+    var next = blockState.keywords.slice();
+    for (var i = 0; i < keys.length; i++) {
+      var word = blockState.selected[keys[i]];
+      var key = blockKeyOf(word);
+      if (existing[key]) continue;
+      if (blockRuneCount(word) > KEYWORD_MAX_RUNES) {
+        toast("「" + word + "」超过 " + KEYWORD_MAX_RUNES + " 个字");
+        return;
+      }
+      if (next.length >= KEYWORD_MAX_COUNT) {
+        toast("最多 " + KEYWORD_MAX_COUNT + " 个屏蔽词，请先到设置页精简一些");
+        return;
+      }
+      existing[key] = true;
+      next.push(word);
+      additions.push(word);
+    }
+
+    if (!additions.length) {
+      // 理论上不会走到：已在屏蔽词里的词不可选。兜底关掉并说明。
+      closeBlockDialog();
+      toast("所选词已全部在屏蔽词中");
+      return;
+    }
+
+    var entryID = blockState.entryId;
+    blockState.saving = true;
+    syncBlockFooter();
+
+    apiJSON("POST", "/api/settings/keywords", { keywords: next })
+      .then(function () {
+        if (!blockState || blockState.entryId !== entryID) return;
+        blockState.saving = false;
+        closeBlockDialog();
+        // 不刷新列表、不刷侧栏：屏蔽只拦之后新抓取的文章，已入库的没有任何变化。
+        toast("已添加 " + additions.length + " 个屏蔽词：" + summarizeBlockWords(additions));
+      })
+      .catch(function (err) {
+        // 失败保留已选词与弹窗，用户可以直接重试或取消；只把按钮放开。
+        if (!blockState || blockState.entryId !== entryID) return;
+        blockState.saving = false;
+        syncBlockFooter();
+        toast(err.message || "保存屏蔽词失败");
+      });
+  }
+
+  if (blockBody) {
+    blockBody.addEventListener("click", function (event) {
+      if (!blockState || blockState.saving) return;
+      var target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+
+      var wordBtn = target.closest("[data-block-word]");
+      if (wordBtn && !wordBtn.disabled) {
+        toggleBlockWord(wordBtn.getAttribute("data-block-word"));
+        return;
+      }
+      if (target.closest('[data-action="block-word-add"]')) {
+        var input = blockBody.querySelector("#kw-manual-input");
+        addBlockCustomWord(input ? input.value : "");
+      }
+    });
+  }
+
+  if (blockDialog) {
+    if (blockCancel) {
+      blockCancel.addEventListener("click", function () {
+        if (blockState && blockState.saving) return;
+        closeBlockDialog();
+      });
+    }
+    if (blockConfirm) blockConfirm.addEventListener("click", confirmBlockKeywords);
+
+    // 点遮罩关闭：事件目标是 dialog 本身说明点在了 backdrop 上（同设置页两个确认框）。
+    blockDialog.addEventListener("click", function (event) {
+      if (event.target !== blockDialog) return;
+      if (blockState && blockState.saving) return;
+      closeBlockDialog();
+    });
+    // 保存请求在飞时不允许 Esc 关掉：结果还没回来，关了之后用户不知道存没存上。
+    blockDialog.addEventListener("cancel", function (event) {
+      if (blockState && blockState.saving) event.preventDefault();
+    });
+    // 无论怎么关的（Esc / 取消 / 遮罩 / 确认），状态都清掉，下次打开不串数据。
+    // close 事件是异步派发的：若弹窗已被下一次打开顶开（open 仍为真），
+    // 这次迟到的 close 不能把新会话的状态清掉。
+    blockDialog.addEventListener("close", function () {
+      if (blockDialog.open) return;
+      blockState = null;
+    });
+  }
+
   /* ---------- 窄屏抽屉 ---------- */
 
   function openSidebar() {
@@ -831,6 +1288,9 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") {
+      // 屏蔽关键词弹窗打开时，Esc 交给原生 dialog 自己处理（cancel / close），
+      // 别顺手把窄屏阅读区也收起来。
+      if (blockDialog && blockDialog.open) return;
       closeSidebar();
       hideCtxMenu();
       body.classList.remove("is-reading");

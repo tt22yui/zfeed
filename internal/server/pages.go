@@ -278,7 +278,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	data.SettingsFeeds = newSettingsFeedViews(data.Feeds)
 
-	// 关键字过滤首屏由模板直接渲染，不额外开一个 GET 接口。
+	// 关键字过滤首屏由模板直接渲染，不依赖 GET /api/settings/keywords
+	// （那个读接口是给首页右键「屏蔽关键词」对话框用的，读的是同一份库）。
 	//
 	// 读失败不拦页面：GetFilterKeywords 内部已经把「没有这条记录 / 值损坏」
 	// 归一成空列表，走到这里的 error 只会是数据库真的坏了。那种情况下让设置页

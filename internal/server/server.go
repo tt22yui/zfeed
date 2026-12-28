@@ -138,8 +138,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/feeds/{id}", s.handleDeleteFeed)
 	mux.HandleFunc("POST /api/refresh", s.handleRefreshAll)
 
-	// 设置写接口（JSON）。关键字过滤只有「存」这一步：首屏由模板直接渲染，
-	// 不需要配套的 GET —— 设置页已经把真值写在表单里了。
+	// 设置接口（JSON）。关键字的写接口是整份替换；读接口给首页右键
+	// 「屏蔽关键词」对话框用（设置页首屏仍由模板直接渲染，两边读同一份库）。
+	mux.HandleFunc("GET /api/settings/keywords", s.handleGetKeywords)
 	mux.HandleFunc("POST /api/settings/keywords", s.handleSetKeywords)
 
 	// 文章写接口（JSON）。mark-read / purge 是字面量路径，Go 1.22 的路由里
@@ -149,6 +150,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/entries/mark-read", s.handleMarkRead)
 	mux.HandleFunc("POST /api/entries/purge", s.handlePurgeEntries)
 	mux.HandleFunc("POST /api/entries/{id}/fetch-content", s.handleFetchContent)
+	// 读接口：把标题拆成候选屏蔽词（右键「屏蔽关键词」对话框，GET 无需 CSRF 头）。
+	mux.HandleFunc("GET /api/entries/{id}/keywords", s.handleEntryKeywords)
 
 	// 其他
 	mux.HandleFunc("GET /api/proxy", s.handleProxy)

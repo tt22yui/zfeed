@@ -92,6 +92,10 @@ glance whether this fits.
 
 - The settings page holds one global keyword list; add tags one at a time, remove a single one
   with ×, and the whole list is submitted at once on save
+- Or right-click an article in the list → "Block keywords": the title is split into word chips,
+  pick the ones to block (or type an extra word) and they are appended to the same global list;
+  words already blocked are marked and cannot be picked again (article rows only, blank list area
+  disables the item)
 - If the title or the body matches any keyword, the article is dropped **before** it is stored —
   it never takes cache space and never shows up in the list
 - ASCII is compared case-insensitively (`Spam` matches `spam`); CJK matches literally

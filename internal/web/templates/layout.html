@@ -71,10 +71,33 @@
 </div>
 
 {{/* 中间栏文章列表的右键菜单。与左栏那个并列而不是共用一个容器：
-     两个菜单的可见项不同，各占一个容器，显示哪一个是 app.js 的事。 */}}
+     两个菜单的可见项不同，各占一个容器，显示哪一个是 app.js 的事。
+     「屏蔽关键词」只在文章行上可用：右键在列表空白处时拿不到标题，
+     由 app.js 把它置灰（disabled），不靠隐藏整项来改变菜单高度。 */}}
 <div class="ctx-menu" id="list-ctx-menu" hidden>
+  <button type="button" class="ctx-item" data-action="ctx-block-keyword">屏蔽关键词</button>
+  <div class="ctx-sep" role="separator"></div>
   <button type="button" class="ctx-item" data-action="ctx-refresh-list">刷新</button>
 </div>
+
+{{/* 右键「屏蔽关键词」对话框。这里只给骨架：标题上下文、词块与手输行
+     都由 app.js 按 GET /api/entries/:id/keywords 返回的 tokens 动态生成
+     （候选词是运行时数据，模板里写不了）。用原生 dialog：Esc 关闭与焦点陷阱
+     是白拿的，与设置页的删源 / 清空确认框同一套 .sheet 观感。 */}}
+<dialog id="block-keyword-dialog" aria-labelledby="block-keyword-title">
+  <div class="sheet">
+    <h2 class="sheet-title" id="block-keyword-title">屏蔽关键词</h2>
+    <div class="kw-block-body" id="kw-block-body"></div>
+    <p class="sheet-text kw-block-hint">
+      选中的词会加入全局屏蔽词，对所有订阅源生效；只拦截之后新抓取的文章，已入库的文章不会消失。
+    </p>
+    <div class="sheet-actions">
+      <span class="kw-block-count" id="kw-block-count">未选择词</span>
+      <button class="btn" type="button" data-action="cancel-block-keyword">取消</button>
+      <button class="btn btn-primary" type="button" data-action="confirm-block-keyword" disabled>屏蔽关键词</button>
+    </div>
+  </div>
+</dialog>
 
 {{/* 自动填充守卫要早于页面脚本：它在 focus 之前就把 readonly 布好。
      两者都 defer，按顺序执行，autofill 先跑。 */}}

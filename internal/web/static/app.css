@@ -677,8 +677,23 @@ dialog::backdrop {
   text-align: left;
 }
 
-.ctx-item:hover {
+.ctx-item:hover:enabled {
   background: var(--accent-soft);
+}
+
+/* 不可用的菜单项（列表空白处右键时「屏蔽关键词」没有标题可拆）：
+   仍占位、置灰并禁用，不把整项藏起来 —— 菜单项数固定，操作位置才稳定。 */
+.ctx-item:disabled {
+  color: var(--ink-3);
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 菜单项分组细线：与全站 1px --rule 同一语汇（不用阴影或粗边框分组）。 */
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--rule);
 }
 
 /* ---------- 无图模式（设置页「阅读」面板，浏览器偏好） ---------- */
@@ -1826,5 +1841,191 @@ dialog button:focus-visible {
 .kw-empty[hidden] {
   display: none;
 }
+
+/* ---------- 首页右键「屏蔽关键词」对话框 ---------- */
+
+/* 比删源确认框（430px）宽一档：词块要铺两行以上，480 能多放一个词。 */
+#block-keyword-dialog {
+  width: min(480px, calc(100vw - 32px));
+}
+
+/* 骨架是「标题上下文 + 词块区 + 手输行」，三段之间用 margin 分开；
+   容器本身不设 gap —— 边距规则按段写在下面，loading 态只有一行文字。 */
+.kw-block-body {
+  margin-top: 14px;
+}
+
+.kw-loading {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+/* 标题上下文：与阅读区同用衬线，比正文小一号；底色 --bg 比 .sheet 的
+   --bg-raised 暗一档，像夹在弹窗里的一条纸签。 */
+.kw-ctx {
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.kw-ctx-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.kw-ctx-meta {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+/* 词块：可点的选项，不是设置页那种「已存在的一条配置」（.kw-chip）。
+   常态 1px --rule 描边 + 输入框底色；选中转强调描边 + 强调底 + ✓；
+   已在屏蔽词里的词用虚线边 + 三级灰，并禁用。 */
+.kw-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.kw-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 11px 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--bg-field);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.kw-word:hover:enabled {
+  border-color: var(--accent-line);
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.kw-word:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ✓ 槽位常驻（未选中时 opacity: 0），选中切换不会让词块宽度跳一下。 */
+.kw-word-tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.kw-word.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.kw-word.is-selected .kw-word-tick {
+  opacity: 1;
+}
+
+.kw-word.is-existing {
+  gap: 6px;
+  padding: 0 10px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.kw-word.is-existing .kw-word-tick {
+  display: none;
+}
+
+.kw-word-tag {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+
+.kw-empty-line {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+/* 手输行：补标题里没拆出来的词（比如想屏蔽「MacBook Pro」整段）。
+   高度 32px 与词块一致；输入框 readonly + data-no-autofill 走 autofill.js 守卫。 */
+.kw-manual {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.kw-manual-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--bg-field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.kw-manual-input::placeholder {
+  color: var(--ink-3);
+}
+
+.kw-manual-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.kw-manual .btn {
+  height: 32px;
+  padding: 0 12px;
+}
+
+/* 弹窗底部左侧的「已选 N 个词」：把计数放在动作旁边，选词的即时反馈不靠猜。
+   margin-right: auto 把它推到最左，右边两颗按钮照旧靠右对齐。 */
+.kw-block-count {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 对话框里的固定说明行：紧贴选择区下方，压小字号不抢主标题。 */
+.kw-block-hint {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+/* 弹窗打开时浏览器把焦点交给第一个可聚焦元素（第一颗词块），
+   沿用上面 dialog button 的强调色焦点环即可。 */
 
 
