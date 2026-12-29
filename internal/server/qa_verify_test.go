@@ -437,10 +437,11 @@ func TestQASrvReaderImagesTogglePlacementAndShape(t *testing.T) {
 	}
 }
 
-// TestQAAppJSImagesToggleWiring 守住 app.js 侧的三件事：
+// TestQAAppJSImagesToggleWiring 守住 app.js 侧的四件事：
 //  1. syncArticleTools 真的调到 syncImagesButton（漏了这一行，首屏文案就永远是「关闭图片」）；
 //  2. 点击分派里有 case "toggle-images"（漏了这颗按钮就是死的）；
-//  3. 全文件从不写 zfeed.noImages（只读 —— 覆盖不落盘，改默认只走设置页）。
+//  3. 默认值只读 <html> 上的 no-images class，不再碰 localStorage（无图模式已挪到服务端）；
+//  4. bfcache 恢复时会向 /api/settings/no-images 对一次真值。
 func TestQASrvAppJSImagesToggleWiring(t *testing.T) {
 	srv, _ := newSettingsTestServer(t)
 
@@ -457,7 +458,7 @@ func TestQASrvAppJSImagesToggleWiring(t *testing.T) {
 	// syncArticleTools 的函数体里必须出现 syncImagesButton(article)。
 	syncBody := qaFuncBody(t, js, "function syncArticleTools()")
 	if !strings.Contains(syncBody, "syncImagesButton(article)") {
-		t.Fatalf("syncArticleTools 没调到 syncImagesButton，首屏文案不会跟随 localStorage：%s", syncBody)
+		t.Fatalf("syncArticleTools 没调到 syncImagesButton，首屏文案不会跟随无图模式：%s", syncBody)
 	}
 
 	if !strings.Contains(js, `case "toggle-images":`) {
@@ -467,14 +468,28 @@ func TestQASrvAppJSImagesToggleWiring(t *testing.T) {
 		t.Fatal("case toggle-images 里没调 toggleArticleImages(trigger)")
 	}
 
-	// 只读：任何写 localStorage 的入口都不许碰这把键。
+	// 默认值只认服务端渲染的 class：缺了这一行，工具条文案会永远以为「有图」。
+	imagesBody := qaFuncBody(t, js, "function imagesHiddenByDefault()")
+	if !strings.Contains(imagesBody, `classList.contains("no-images")`) {
+		t.Fatalf("imagesHiddenByDefault 应读取 <html> 上的 no-images class：%s", imagesBody)
+	}
+
+	// 无图模式已存服务端：前端不许再读写 localStorage 的 zfeed.noImages。
+	if strings.Contains(js, "zfeed.noImages") {
+		t.Fatal("app.js 里还残留 zfeed.noImages：无图模式已改存服务端，前端不该再碰本地存储")
+	}
 	for _, writer := range []string{"setItem", "removeItem"} {
-		if regexp.MustCompile(regexp.QuoteMeta(writer) + `\([^)]*zfeed\.noImages`).MatchString(js) {
-			t.Fatalf("app.js 里出现了 %s(...zfeed.noImages…)：图片开关不许写 localStorage", writer)
+		if regexp.MustCompile(regexp.QuoteMeta(writer) + `\([^)]*noImages`).MatchString(js) {
+			t.Fatalf("app.js 里出现了 %s(...noImages…)：无图模式不许写 localStorage", writer)
 		}
 	}
-	if regexp.MustCompile(`NO_IMAGES_KEY\s*,`).MatchString(strings.ReplaceAll(js, "window.localStorage.getItem(NO_IMAGES_KEY)", "")) {
-		t.Fatal("app.js 里 NO_IMAGES_KEY 除了 getItem 之外还被用到了（可能是在写）")
+
+	// bfcache 恢复时对真值：读接口路径与字段名必须与服务端一致，否则返回「改了没生效」。
+	if !strings.Contains(js, `fetch("/api/settings/no-images"`) {
+		t.Fatal(`app.js 的 pageshow 恢复逻辑应请求 /api/settings/no-images`)
+	}
+	if !strings.Contains(js, "data.noImages === true") {
+		t.Fatal("app.js 解析 /api/settings/no-images 时应读 data.noImages（字段名与服务端对齐）")
 	}
 
 	// 覆盖的类名必须与 app.css 完全一致，拼错一个字就是「点了没反应」。

@@ -7,7 +7,7 @@
 // 4. 删源（DELETE，先过原生 dialog 确认）
 // 5. 关键字过滤（POST /api/settings/keywords，每次提交全量数组）
 // 6. 轻提示
-// 7. 阅读偏好（localStorage）：无图模式（自动展开全文已固定开启，无开关）
+// 7. 无图模式（POST /api/settings/no-images，存服务端；自动展开全文已固定开启，无开关）
 // 8. 外观偏好（localStorage）：浅色 / 深色 / 跟随系统
 // 9. 手动清空文章（POST /api/entries/purge：删除星标外的全部文章）
 // 10. 导入 OPML（读文件 → POST /api/opml）
@@ -21,6 +21,7 @@
 //   PATCH  /api/feeds/{id}            → {feed: {...}}  返回更新后的整行，直接拿来刷行
 //   DELETE /api/feeds/{id}            → {ok: true}
 //   POST   /api/settings/keywords     → {keywords: [...]}  归一化后的全量真值
+//   POST   /api/settings/no-images    → {noImages: bool}   库里的真值（写成功才回）
 //
 // 所有写操作都必须带 Content-Type: application/json，否则 csrfGuard 直接 403
 // （见 internal/server/middleware.go）——DELETE 没有请求体也一样要带。
@@ -729,48 +730,36 @@
   // 只在模板里判过一次，JS 起手再核一遍，避免两边判据不一致时留一块空提示。
   syncKeywordEmpty();
 
-  /* ---------- 阅读偏好：无图模式 ---------- */
+  /* ---------- 阅读偏好：无图模式（存服务端） ---------- */
 
-  // 与自动全文相反的一把键：默认**关**，所以只在开启时写 "on"
-  // （理由见 theme.js 的 IMAGES_KEY：两种方向都只是让「缺失的键」等于默认值）。
-  //
-  // 真正的落地在 theme.js 的 zfeedImages：它负责加 / 去 <html class="no-images">，
-  // 而且必须首帧生效（否则图片会先画出来再被藏掉，流量也已经出去了）。
-  // 这里只做两件事——按存储回填复选框、点击时调 zfeedImages.set 并提示。
-  // 不在本文件重复一套读写：两份实现迟早会漂，而无图开关错一次就是「图片全没」。
-  var NO_IMAGES_KEY = "zfeed.noImages";
-
-  function readNoImages() {
-    if (window.zfeedImages && window.zfeedImages.get) return window.zfeedImages.get();
-    try {
-      return window.localStorage.getItem(NO_IMAGES_KEY) === "on";
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function writeNoImages(on) {
-    if (window.zfeedImages && window.zfeedImages.set) {
-      window.zfeedImages.set(on);
-      return;
-    }
-    // theme.js 没加载成功时的兜底：至少让下一次进入页面生效。
-    try {
-      if (on) window.localStorage.setItem(NO_IMAGES_KEY, "on");
-      else window.localStorage.removeItem(NO_IMAGES_KEY);
-    } catch (e) {
-      /* 存不下也照样给提示，用户至少知道自己点了什么 */
-    }
-    document.documentElement.classList.toggle("no-images", !!on);
-  }
-
+  // 开关的真值在服务端 settings 表里：模板已按 .NoImages 渲染好 checked 与
+  // <html class="no-images">，这里**不再回填**，只负责把点击 POST 过去。
+  // 写成功才动页面状态（复选框与 <html> 的 class）并提示；失败回滚复选框 ——
+  // 保证屏幕上看到的永远是库里的真值，不会出现「页面显示开了、刷新又没了」。
   var noImagesCheck = document.querySelector('[data-pref="noImages"]');
   if (noImagesCheck) {
-    // 模板里没写 checked（默认关），这里按真实存储值纠正。
-    noImagesCheck.checked = readNoImages();
+    var noImagesSaving = false;
     noImagesCheck.addEventListener("change", function () {
-      writeNoImages(noImagesCheck.checked);
-      toast(noImagesCheck.checked ? "已开启：正文与列表都不显示图片" : "已关闭：恢复显示图片");
+      if (noImagesSaving) return;
+      var want = noImagesCheck.checked;
+      noImagesSaving = true;
+      noImagesCheck.disabled = true;
+
+      apiJSON("POST", "/api/settings/no-images", { noImages: want })
+        .then(function (data) {
+          var saved = !!(data && data.noImages === true);
+          noImagesCheck.checked = saved;
+          document.documentElement.classList.toggle("no-images", saved);
+          toast(saved ? "已开启：正文与列表都不显示图片" : "已关闭：恢复显示图片");
+        })
+        .catch(function (err) {
+          noImagesCheck.checked = !want;
+          toast(err.message || "保存无图模式失败");
+        })
+        .then(function () {
+          noImagesSaving = false;
+          noImagesCheck.disabled = false;
+        });
     });
   }
 

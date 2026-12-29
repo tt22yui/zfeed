@@ -79,7 +79,7 @@
 | 4 | 定时抓取 | 每源独立刷新间隔（默认 30 分钟，三档 10/30/60）；全局并发上限；失败按指数退避（5m→10m→30m→2h 封顶）；单源连续失败 10 次标记异常并在 UI 显示 |
 | 5 | 条件请求 | 带 `If-None-Match` / `If-Modified-Since`；返回 304 时不解析、不入库 |
 | 6 | 文章列表 | 按发布时间倒序；未读加粗；显示来源、时间、可选缩略图（16:9）；游标式「加载更多」（不做页码）；列表项由服务端渲染成 HTML 片段 |
-| 7 | 阅读 | 三栏下右侧渲染清洗后的 HTML；移动端为「列表 → 详情」两屏；图片经代理加载；**无图模式（浏览器偏好，可关）**：正文图片与列表缩略图都不显示，且隐藏的图片不发起请求。<br>**「不下载」= `display:none` + ingest 注入的 `loading="lazy"` 两条叠加**：只删其中一条就退化成「藏了但仍下载」；改 `internal/ingest` 的 `rewriteHTML` 或 `internal/sanitize` 的 `loading` 白名单时必须回头看一眼这里 |
+| 7 | 阅读 | 三栏下右侧渲染清洗后的 HTML；移动端为「列表 → 详情」两屏；图片经代理加载；**无图模式（开关存服务端 settings 表，可关）**：正文图片与列表缩略图都不显示，且隐藏的图片不发起请求。<br>**「不下载」= `display:none` + ingest 注入的 `loading="lazy"` 两条叠加**：只删其中一条就退化成「藏了但仍下载」；改 `internal/ingest` 的 `rewriteHTML` 或 `internal/sanitize` 的 `loading` 白名单时必须回头看一眼这里 |
 | 8 | 全文抓取 | 打开文章时自动展开（**固定行为，无开关**：源只给摘要时本地抓取正文入库并缓存）；失败回落摘要；工具条上不设「抓取全文」按钮（2026-12-18 删除，自动抓取已是唯一入口） |
 | 9 | 已读状态 | **打开文章即标已读（无开关），当前列表项保留到下次刷新**；单篇标记、按源「全部已读」（入口是左栏订阅源右键菜单）；未读计数实时正确 |
 | 10 | 星标 | 单篇收藏 / 取消；星标视图可浏览；**星标文章永久豁免缓存裁剪** |
@@ -412,6 +412,11 @@ WHERE feed_id = ?1 AND is_starred = 0
   「保存成功」与「框里还是原文」同时成立）。单条 > 64 个 rune → 400 `keyword_too_long`；
   归一化后 > 200 条 → 400 `too_many_keywords`；空数组 = 清空规则。
   越界一律 400、不静默截断（截断会让用户以为规则都存上了，而实际过滤行为少了一半）。
+- `GET /api/settings/no-images` — 读取无图模式开关，返回 `{"noImages":bool}`（默认 `false`）；
+  给前端从 bfcache 恢复页面时对真值用，首屏仍由模板直接渲染 `<html class="no-images">`
+- `POST /api/settings/no-images` — 保存无图模式开关，body `{"noImages":bool}`，响应 `{"noImages":bool}`。
+  缺字段 / 非法 JSON → 400 `invalid_body`（不许把空请求静默当作关闭）；存库口径：开写一行
+  `settings(key='no_images', value='on')`，关则删行（缺失 = 默认关）
 
 **其他**
 - `GET /api/opml` — 导出（下载 XML，`Content-Disposition: attachment`）
@@ -545,3 +550,4 @@ WHERE feed_id = ?1 AND is_starred = 0
 | 2026-12-18 | **删除工具条上的「抓取全文」按钮**：`partials/reader.html` 移除 `data-action="fetch-content"` 按钮，`app.js` 的 `fetchContent()` 收成无参的自动路径（不再改按钮状态、不再弹 toast，成功删 `data-auto-fulltext`，失败只 `console.warn`），点击分派的 `case "fetch-content"` 删除；§2 #8 同步去掉手动重试的说法；`TestQASrvReaderImagesTogglePlacementAndShape` 改为断言按钮已不存在、图片开关在「原文」之前 | 打开文章自动展开全文已是固定行为（无开关），手动按钮只是同一件事的第二个入口；它还会在「自动抓完」与「手动再点」之间维护一套多余的按钮态（disabled / is-on / 文案），删掉后状态只剩文章上的 `data-auto-fulltext` 一份 |
 | 2026-12-22 | **文章列表去掉未读左侧 2px 色条**（方案 E「细横线 · 纸刊目录」）：`app.css` 删 `.item::before` 竖条与 `--accent-bar` 变量（浅/深两处、`theme_test.go` 清单同步），改为 `.item + .item` 1px `--rule` 横线分隔；`.item-hit` 改为 `13px 8px` 无圆角（对齐 `.stream-head` 的文字起点），新增 `.item:hover .item-title { color: var(--accent) }` 与标题颜色过渡；模板与 JS 零改动；§3 中栏描述与视觉差异化第 3 条同步 | 竖条起止跟着标题一行/两行伸缩，多条并排像一排高低不齐的小棍，半透明绿和纸面底色不搭；换成只靠字重 + 墨色区分未读、横线划清条目边界的更简约方案（原型对比 A 现状 / B 纯字重 / C 左圆点 / D 柔和底色 / E 细横线，主公选 E） |
 | 2026-12-28 | **文章列表右键新增「屏蔽关键词」**（方案 B「词块选择」）：`layout.html` 的 `#list-ctx-menu` 在「刷新」上方加「屏蔽关键词」+ `.ctx-sep` 分隔线，空白处该项置灰（拿不到标题）；新增原生 `<dialog id="block-keyword-dialog">`：标题上下文（衬线）+ 候选词块（选中 ✓ + 强调描边；已在屏蔽词里的虚线置灰标「已屏蔽」）+ 手输补词行；确认后把「现有 + 新选」全量 `POST /api/settings/keywords`，toast 反馈、不刷新列表。新增 `GET /api/entries/:id/keywords`（`internal/segment` 用 gse 切词，保留英文原大小写，过滤单字/虚词/纯数字/标点，去重，最多 20 个）与 `GET /api/settings/keywords`（读现有词）。词典 gzip 后 `go:embed` 进 `internal/segment`（约 2MB），不走 gse 默认内嵌（含 23MB 日语词典，Linux 二进制会从 16.8MB 涨到 49.9MB，改用 `LoadDictStr` 自喂后为 19.5MB） | 在列表里看到不想看的文章时，希望能就地把标题里的词加进屏蔽词，不用去设置页手敲；原型三方案（A 原位点选 / B 词块+手输 / C 勾选列表）主公选 B，并指定引入分词库 |
+| 2026-12-29 | **无图模式从 localStorage 改存服务端**：`settings` 表新增 `no_images` 键（`GetNoImages`/`SetNoImages`，开写 `"on"`、关删行）；新增 `GET/POST /api/settings/no-images`；`baseData` 读出 `.NoImages`，`layout.html` 与 `settings.html` 直接渲染 `<html class="no-images">` 与复选框 `checked`（首帧生效，不依赖 JS / 换地址访问）；`settings.js` 点击改 POST、成功才动页面状态并 toast；`theme.js` 删掉 `zfeedImages` 与 `applyNoImages`；`app.js` 的 `imagesHiddenByDefault` 改读 `<html>` class，并在 `pageshow(persisted)` 时向 `/api/settings/no-images` 对真值；§2 #7 与 §6 设置接口同步 | 原实现只存浏览器 localStorage，导致标签页/bfcache 恢复、换地址（localhost 与 IP 各一套存储）、隐私模式屏蔽存储等场景下「设置不生效」；单人自托管且多设备共用一份库，设置本来就该跟库走 |

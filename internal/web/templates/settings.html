@@ -1,5 +1,5 @@
 {{define "settings"}}<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN"{{if .NoImages}} class="no-images"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -166,19 +166,17 @@
     </div>
   </section>
 
-  {{/* 阅读偏好：勾选状态由 settings.js 从 localStorage 读出来回填，
-         服务端不参与——这个开关只影响「这台浏览器要不要显示图片」，不落库
-         （理由见 settings.js 顶部注释）。默认关，所以模板里**不带** checked：
-         JS 未加载时复选框是空的，跟实际行为（默认开图）不会打架。
+  {{/* 阅读偏好：无图模式存服务端（settings 表），模板按 .NoImages 渲染 checked，
+         JS 未加载时复选框与实际行为也一致。settings.js 只负责把点击 POST 给
+         /api/settings/no-images，成功后同步 <html class="no-images"> 并提示。
          自动展开全文曾经也在这里，已改成固定行为（没有开关），不再出现在面板里。 */}}
   <section class="panel">
     <h2 class="panel-title">阅读</h2>
     <div class="pref-row">
-      {{/* 默认关，所以这里不写 checked：JS 未加载时复选框是空的，与默认行为一致。 */}}
-      <input class="pref-check" id="pref-no-images" type="checkbox" data-pref="noImages">
+      <input class="pref-check" id="pref-no-images" type="checkbox" data-pref="noImages"{{if .NoImages}} checked{{end}}>
       <div>
         <label class="pref-label" for="pref-no-images">无图模式</label>
-        <p class="pref-hint">正文图片与列表缩略图都不显示。只在当前浏览器生效。</p>
+        <p class="pref-hint">正文图片与列表缩略图都不显示。保存在服务端，所有设备共用。</p>
       </div>
     </div>
   </section>
@@ -186,7 +184,8 @@
   {{/* 外观：三档按钮。真正的主题落在 <html data-theme> 上（theme.js 负责），
         settings.js 只做两件事——按 localStorage 回填 aria-pressed、点击时写入并
         立即应用。模板先给 system=true（默认档），JS 起来后按真实存储纠正；
-         这个面板与「阅读」同属"这台浏览器的偏好"，所以都只进 localStorage。 */}}
+         外观是「这台设备」的偏好，所以只进 localStorage（与「阅读」面板的无图模式
+         不同：那个存服务端）。 */}}
   <section class="panel">
     <h2 class="panel-title">外观</h2>
     <div class="choice-row" data-theme-group role="group" aria-label="主题">

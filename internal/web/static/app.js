@@ -225,22 +225,14 @@
 
   /* ---------- 阅读区工具条：图片开关 ---------- */
 
-  // 默认行为跟随设置页的「无图模式」。键与 theme.js 的 IMAGES_KEY、
-  // settings.js 的 NO_IMAGES_KEY 是同一把（zfeed.noImages，值 "on" 表示无图）。
+  // 默认行为跟随服务端保存的「无图模式」：服务端直接把它渲染在
+  // <html class="no-images"> 上（templates/layout.html），这里只读这个 class，
+  // 不读也不写 localStorage。
   //
-  // 这里只读、从不写：工具条那颗按钮改的是「当前这一篇」的临时覆盖，
-  // 不写 localStorage 也不写库。改默认行为请去设置页 —— 两处都能写同一把键的话，
-  // 用户会分不清「我关的是这篇还是全部」。
-  var NO_IMAGES_KEY = "zfeed.noImages";
-
-  // 读不到存储（隐私模式 / 被禁用）按 false，即「显示图片」：
-  // 宁可多显示，也不要凭空把正文里的图片藏掉。
+  // 工具条那颗按钮改的只是「当前这一篇」的临时覆盖，不写库也不写任何本地存储。
+  // 改默认行为请去设置页（POST /api/settings/no-images）。
   function imagesHiddenByDefault() {
-    try {
-      return window.localStorage.getItem(NO_IMAGES_KEY) === "on";
-    } catch (e) {
-      return false;
-    }
+    return document.documentElement.classList.contains("no-images");
   }
 
   // 当前这一篇的图片到底显不显示：文章上的覆盖 class 优先，没覆盖就看默认值。
@@ -296,6 +288,25 @@
     }
     syncArticleTools();
   }
+
+  // 从设置页返回时，浏览器可能直接把主页面从 bfcache 原样恢复（不再向服务端
+  // 取新 HTML），<html> 上的 no-images 就会停在旧值。恢复时向服务端对一次真值，
+  // 让「在设置页改了无图模式，返回却看起来没生效」不再发生。
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) return;
+    fetch("/api/settings/no-images", { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (data) {
+        if (!data) return;
+        document.documentElement.classList.toggle("no-images", data.noImages === true);
+        syncArticleTools();
+      })
+      .catch(function () {
+        /* 对不上就保持现状，下次整页加载会拿到服务端真值 */
+      });
+  });
 
   // 把「当前文章元素上的 class」翻译成按钮的 is-on / aria-pressed / 文案。
   // 服务端首屏已经渲染对了，这里只在状态变化后重新对齐一次。

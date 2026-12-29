@@ -16,6 +16,55 @@ import (
 // 5s 已经宽裕到接近无限。
 const settingsWriteTimeout = 5 * time.Second
 
+// settingsReadTimeout 是设置类读接口的上限。与写同一预算即可：都是本地一行查询。
+const settingsReadTimeout = 5 * time.Second
+
+// handleGetNoImages 读取无图模式开关：GET /api/settings/no-images。
+//
+// 首屏由服务端直接渲染到 <html class="no-images">，这个读接口只给前端
+// 从 bfcache 恢复页面时对一次真值用（见 app.js 的 pageshow 监听）。
+func (s *Server) handleGetNoImages(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), settingsReadTimeout)
+	defer cancel()
+
+	on, err := s.store.GetNoImages(ctx)
+	if err != nil {
+		s.log.Error("读取无图模式设置失败", "err", err)
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "读取无图模式设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"noImages": on})
+}
+
+// handleSetNoImages 保存无图模式开关：POST /api/settings/no-images。
+//
+// 请求体 `{"noImages":true}`，响应 `{"noImages":true}`（回显库里的真值）。
+// 字段用指针是为了区分「没传」与「传了 false」—— 请求体缺少字段时不能
+// 静默当成关闭，否则一次手滑的空请求就把用户的设置改掉。
+func (s *Server) handleSetNoImages(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		NoImages *bool `json:"noImages"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	if req.NoImages == nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_body", "缺少 noImages 字段")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), settingsWriteTimeout)
+	defer cancel()
+
+	if err := s.store.SetNoImages(ctx, *req.NoImages); err != nil {
+		s.log.Error("保存无图模式设置失败", "enabled", *req.NoImages, "err", err)
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "保存无图模式设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"noImages": *req.NoImages})
+}
+
 // handleSetKeywords 保存全局关键字过滤列表：POST /api/settings/keywords。
 //
 // 请求体 `{"keywords":["广告","推广"]}`，响应 `{"keywords":[...]}`。

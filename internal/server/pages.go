@@ -73,6 +73,11 @@ type pageData struct {
 	// Keywords 是全局关键字过滤的当前值，只给设置页的文本框回显用。
 	Keywords []string
 
+	// NoImages 是服务端保存的「无图模式」开关。模板直接把它渲染成
+	// <html class="no-images"> 与设置页复选框的 checked —— 首帧就是最终状态，
+	// 不依赖 JS 或浏览器本地存储。
+	NoImages bool
+
 	EmptyTitle string
 	EmptyText  string
 	Filter     filterView
@@ -96,16 +101,23 @@ func (s *Server) baseData(ctx context.Context, title, view string, filter filter
 	if err != nil {
 		return pageData{}, err
 	}
+	// 无图模式读失败不拦页面：按默认（关）渲染，日志留痕即可。
+	// 用户还能进设置页重新勾一次覆盖掉坏记录。
+	noImages, niErr := s.store.GetNoImages(ctx)
+	if niErr != nil {
+		s.log.Warn("读取无图模式设置失败，按关闭渲染", "err", niErr)
+	}
 
 	data := pageData{
-		Title:   title,
-		View:    view,
-		Counts:  counts,
-		Stats:   stats,
-		DBPath:  s.cfg.DBPath(),
-		Version: s.version,
-		Feeds:   feeds,
-		Filter:  filter,
+		Title:    title,
+		View:     view,
+		Counts:   counts,
+		Stats:    stats,
+		DBPath:   s.cfg.DBPath(),
+		Version:  s.version,
+		Feeds:    feeds,
+		Filter:   filter,
+		NoImages: noImages,
 	}
 	// 空态文案在这里先算一次（view 由调用方给）。handleIndex 之后还会改 View
 	// （feed），那里要再算一次，见 handleIndex 末尾。

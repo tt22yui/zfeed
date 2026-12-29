@@ -1,5 +1,7 @@
 {{define "layout"}}<!DOCTYPE html>
-<html lang="zh-CN">
+{{/* 无图模式由服务端存库并直接渲染到 <html> 上：首帧就是最终状态，
+     不依赖 JS，也不再有「换个地址访问就失灵」的 localStorage 隔离问题。 */}}
+<html lang="zh-CN"{{if .NoImages}} class="no-images"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

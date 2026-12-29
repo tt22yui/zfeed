@@ -143,6 +143,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings/keywords", s.handleGetKeywords)
 	mux.HandleFunc("POST /api/settings/keywords", s.handleSetKeywords)
 
+	// 无图模式：服务端惟一真源，存 settings 表。首屏由模板渲染 class，
+	// 写接口给设置页复选框用，读接口给 bfcache 恢复时对一次真值用。
+	mux.HandleFunc("GET /api/settings/no-images", s.handleGetNoImages)
+	mux.HandleFunc("POST /api/settings/no-images", s.handleSetNoImages)
+
 	// 文章写接口（JSON）。mark-read / purge 是字面量路径，Go 1.22 的路由里
 	// 字面量优先于 {id} 通配，两者不会互相吃掉；purge 只有一个路径段，
 	// 与 /{id}/fetch-content 那段也不冲突。

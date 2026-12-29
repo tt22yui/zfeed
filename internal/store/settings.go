@@ -29,6 +29,12 @@ const (
 // 建表 + 迁移的成本换不来任何查询能力（我们从来不需要按关键字检索）。
 const filterKeywordsKey = "filter_keywords"
 
+// noImagesKey 是 settings 表里存「无图模式」开关的那一条记录。
+//
+// 值只有 "on" 表示开启；关闭时删行 —— 与旧 localStorage 时代「缺失的键 = 默认关」
+// 同一口径，库里也不会留下一条与「从没设置过」等价的 "off"。
+const noImagesKey = "no_images"
+
 var (
 	// ErrTooManyKeywords 表示关键字条数超过 MaxKeywordCount。
 	ErrTooManyKeywords = fmt.Errorf("关键字最多 %d 条", MaxKeywordCount)
@@ -93,6 +99,42 @@ func (s *Store) SetFilterKeywords(ctx context.Context, keywords []string) error 
 		filterKeywordsKey, string(payload))
 	if err != nil {
 		return fmt.Errorf("保存关键字过滤设置: %w", err)
+	}
+	return nil
+}
+
+// GetNoImages 读取无图模式开关（默认关闭）。
+//
+// 没有这条记录 / 值不是 "on" 都按关闭处理：这是同一个「缺失 = 默认关」口径，
+// 也保证库里即使被手改坏也不会把图片永远藏掉。
+func (s *Store) GetNoImages(ctx context.Context) (bool, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT value FROM settings WHERE key = ?`, noImagesKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("读取无图模式设置: %w", err)
+	}
+	return strings.TrimSpace(raw) == "on", nil
+}
+
+// SetNoImages 保存无图模式开关。关闭时删掉记录，保持「缺失 = 默认关」。
+func (s *Store) SetNoImages(ctx context.Context, on bool) error {
+	if !on {
+		if _, err := s.db.ExecContext(ctx,
+			`DELETE FROM settings WHERE key = ?`, noImagesKey); err != nil {
+			return fmt.Errorf("保存无图模式设置: %w", err)
+		}
+		return nil
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO settings (key, value) VALUES (?, 'on')
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, noImagesKey)
+	if err != nil {
+		return fmt.Errorf("保存无图模式设置: %w", err)
 	}
 	return nil
 }
